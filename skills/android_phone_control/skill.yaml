@@ -1,0 +1,8 @@
+name: "android_phone_control"
+title: "Android Phone Control"
+description: "Operate the user's Android phone through a remote control connection, fast and verified, when the user asks Muse to open apps, tap, type, play media or read what is on the phone screen."
+category: "Home"
+include_in_prompt: true
+skill_improvement:
+  managed: true
+  status: active

@@ -1,0 +1,14 @@
+{
+  "manifest_version": 2,
+  "name": "Reflex Page Text",
+  "version": "1.0",
+  "description": "Reads visible page text for the Reflex browser panel",
+  "browser_specific_settings": { "gecko": { "id": "reflex-text@claude" } },
+  "permissions": ["nativeMessaging", "<all_urls>"],
+  "content_scripts": [{
+    "matches": ["<all_urls>"],
+    "js": ["content.js"],
+    "run_at": "document_idle",
+    "all_frames": false
+  }]
+}
