@@ -26,6 +26,16 @@
   <img src="docs/assets/flow-hero-1.webp" alt="Muse Reflex — Open-source voice and screen agent for Android" width="680">
 </p>
 
+## Promo Video
+
+<p align="center">
+  <video src="https://github.com/Rafiul0008/muse-reflex/raw/main/docs/assets/muse-reflex-veo-promo.mp4" controls width="680"></video>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Rafiul0008/muse-reflex/releases/latest/download/Muse-Reflex-Veo-Promo.mp4">Download Muse-Reflex-Veo-Promo.mp4</a> · <a href="docs/assets/muse-reflex-veo-promo.mp4">View in repository</a>
+</p>
+
 ---
 
 ## Why Muse Reflex?
@@ -62,7 +72,7 @@
 | `skills/text-node-batch-control/` | Superfast text-node batching skill (`SKILL.md`) |
 | `tools/reflex-client.py` | Persistent keep-alive Python client for sub-second round trips |
 | `build.sh` & `AndroidManifest.xml` | Reproducible Android build script & manifest |
-| [Releases](https://github.com/Rafiul0008/muse-reflex/releases/latest) | Ready-to-install `Muse-Reflex.apk` (v10.0, arm64, Android 11+) & `Reflex-A-to-Z-setup.mp4` |
+| [Releases](https://github.com/Rafiul0008/muse-reflex/releases/latest) | Ready-to-install `Muse-Reflex.apk` (v10.0, arm64, Android 11+), `Muse-Reflex-Veo-Promo.mp4` & `Reflex.A-to-Z.setup.video.mp4` |
 
 ---
 
