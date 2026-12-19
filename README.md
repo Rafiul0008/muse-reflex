@@ -7,7 +7,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Android-11%2B%20(arm64)-3DDC84?logo=android&logoColor=white" alt="Android 11+">
-  <a href="https://reflex.teachunder.com"><img src="https://img.shields.io/badge/Website-reflex.teachunder.com-ff6233" alt="Website"></a>
+  <a href="https://musereflex.teachunder.com"><img src="https://img.shields.io/badge/Website-musereflex.teachunder.com-ff6233" alt="Website"></a>
   <a href="https://github.com/Rafiul0008/muse-reflex/releases/latest"><img src="https://img.shields.io/badge/Release-v10.0.0-071a31" alt="Release v10.0.0"></a>
 </p>
 
@@ -19,7 +19,7 @@
 <p align="center">
   <a href="https://github.com/Rafiul0008/muse-reflex/releases/latest/download/Muse-Reflex.apk"><img src="https://img.shields.io/badge/Download-Muse--Reflex.apk-071a31?style=for-the-badge&logo=android" alt="Download Muse-Reflex.apk"></a>
   &nbsp;
-  <a href="https://reflex.teachunder.com"><img src="https://img.shields.io/badge/Live%20Site-reflex.teachunder.com-ff6233?style=for-the-badge" alt="Visit Website"></a>
+  <a href="https://musereflex.teachunder.com"><img src="https://img.shields.io/badge/Live%20Site-musereflex.teachunder.com-ff6233?style=for-the-badge" alt="Visit Website"></a>
 </p>
 
 <p align="center">
@@ -125,5 +125,5 @@ Instead of slow `screenshot → model → 1 tap → screenshot` loops:
 ## License & Contact
 
 - **License:** [MIT](LICENSE)
-- **Website:** [https://reflex.teachunder.com](https://reflex.teachunder.com)
+- **Website:** [https://musereflex.teachunder.com](https://musereflex.teachunder.com)
 - **Contact:** [ashique25032000@gmail.com](mailto:ashique25032000@gmail.com)
