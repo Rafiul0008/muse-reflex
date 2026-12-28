@@ -52,6 +52,12 @@
 | **Built-in Privacy Mode** | Yes — one-tap on-device privacy lock | Cloud-managed | On-device |
 | **Hyper-local Web Research** | Yes — even tiny village cricket tournament results | Standard search | Model-dependent |
 
+<p align="center">
+  <img src="docs/assets/just-say-it-launch.png" alt="Just say it — Skydive and Muse Reflex voice-to-action comparison" width="440">
+  &nbsp;
+  <img src="docs/assets/voice-pricing-final.png" alt="Voice control side by side — Skydive vs Muse Reflex pricing and features" width="440">
+</p>
+
 ---
 
 ## Two Modes + 4 Pillars
@@ -64,6 +70,10 @@
 ---
 
 ## What's New in v10.115
+
+<p align="center">
+  <img src="docs/assets/muse-reflex-launch.png" alt="Muse Reflex — One voice. Four panels." width="680">
+</p>
 
 **Muse Reflex v10.115** (`versionCode 126`) turns the device into a high-speed, on-device routed and guarded execution engine with multi-brain support:
 
