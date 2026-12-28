@@ -53,10 +53,13 @@
 | **Hyper-local Web Research** | Yes — even tiny village cricket tournament results | Standard search | Model-dependent |
 
 <p align="center">
-  <img src="docs/assets/just-say-it-launch.png" alt="Just say it — Skydive and Muse Reflex voice-to-action comparison" width="440">
-  &nbsp;
-  <img src="docs/assets/voice-pricing-final.png" alt="Voice control side by side — Skydive vs Muse Reflex pricing and features" width="440">
+  <img src="docs/assets/just-say-it-launch.png" alt="Just say it — Voice-to-action comparison between Skydive on desktop and Muse Reflex on Android" width="680"><br>
+  <sub><i>One voice instruction to real on-device action — Skydive-style voice &amp; screen control brought to Android.</i></sub>
 </p>
+
+| Feature Comparison | Pricing &amp; Platform Comparison |
+|---|---|
+| <img src="docs/assets/voice-control-side-by-side.png" width="340" alt="Voice control side by side — Skydive (Desktop, Voice and text, On-screen annotations, Eligible ChatGPT plans) vs Muse Reflex (Android, Voice and text, Four live panels, Free, open source)"><br>**Capabilities at a glance** · Desktop annotations vs. Android four-panel open-source control | <img src="docs/assets/voice-pricing-final.png" width="340" alt="Voice control side by side pricing — Skydive from $100/month vs Muse Reflex $0/month open-source app"><br>**Open-source economics** · **$0/month** MIT app (separate AI service fees may apply) |
 
 ---
 
@@ -70,10 +73,6 @@
 ---
 
 ## What's New in v10.115
-
-<p align="center">
-  <img src="docs/assets/muse-reflex-launch.png" alt="Muse Reflex — One voice. Four panels." width="680">
-</p>
 
 **Muse Reflex v10.115** (`versionCode 126`) turns the device into a high-speed, on-device routed and guarded execution engine with multi-brain support:
 
