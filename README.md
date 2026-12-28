@@ -83,6 +83,28 @@
 
 ---
 
+## Highlight: Antigravity & Codex On-Device (No Tailscale Needed)
+
+> [!TIP]
+> **New in v10.115:** You do **not** need Tailscale, a tunnel, or a cloud relay when your AI agent runs directly on the same Android phone or tablet (for example inside **AntiGem**). Local agents connect straight to Reflex over `127.0.0.1` for fast, Skydive-like screen and voice/subtitle control — while remaining a distinct Android implementation rather than a clone of macOS Skydive.
+
+### How Local Mode Works (Same Device)
+- **Zero Tailscale / Zero Tunnel:** When the agent runs on the same device as Muse Reflex, all MCP calls stay on loopback (`127.0.0.1`) via the local MCP bridge. **Tailscale is only needed when the agent runs on a separate machine** (such as Muse in the cloud) reaching your phone or tablet remotely.
+- **Private Local Token:** Your per-device Bearer token stays in a **private local file** on the device (never pasted into chat, checked into git, or committed to config/repo).
+- **Codex & Antigravity Bridges:**
+  - **Codex** connects through AntiGem's local MCP server (reading auth headers from a private local helper/token file).
+  - **Antigravity** connects through its local `stdio` bridge to the local Reflex server over `127.0.0.1`.
+- **Brain Selector (`Muse` / `Codex` / `Antigravity`):** Open **Muse Reflex → Settings → Brain** and select **Muse**, **Codex**, or **Antigravity** to choose the active brain (`never_silent` keeps Muse active until a newly selected brain connects).
+- **Full Fast Toolset Included:** Once connected, Codex or Antigravity immediately gets Reflex's on-device speed tools:
+  - Numbered `targets` (with auto-merged OCR pseudo-targets) and on-device `ocr`
+  - Tap-by-name (`tap_text` / `tap_target`) and `future_tap`
+  - Gated `live_frame` streaming
+  - Streamed & guarded batch plans (`plan2`, `/lines`, `/steps`)
+  - Speculative prediction (`/speculate`)
+  - Floating live panels (`PanelActivity`) and the native `stroke` engine
+
+---
+
 ## What's Inside This Repository
 
 | File / Folder | Description |
