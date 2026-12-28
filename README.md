@@ -8,7 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Android-11%2B%20(arm64)-3DDC84?logo=android&logoColor=white" alt="Android 11+">
   <a href="https://musereflex.teachunder.com"><img src="https://img.shields.io/badge/Website-musereflex.teachunder.com-ff6233" alt="Website"></a>
-  <a href="https://github.com/Rafiul0008/muse-reflex/releases/latest"><img src="https://img.shields.io/badge/Release-v10.0.0-071a31" alt="Release v10.0.0"></a>
+  <a href="https://github.com/Rafiul0008/muse-reflex/releases/latest"><img src="https://img.shields.io/badge/Release-v10.115-071a31" alt="Release v10.115"></a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Rafiul0008/muse-reflex/releases/latest/download/Muse-Reflex.apk"><img src="https://img.shields.io/badge/Download-Muse--Reflex.apk-071a31?style=for-the-badge&logo=android" alt="Download Muse-Reflex.apk"></a>
+  <a href="https://github.com/Rafiul0008/muse-reflex/releases/latest/download/Muse-Reflex-v10.115.apk"><img src="https://img.shields.io/badge/Download-Muse--Reflex--v10.115.apk-071a31?style=for-the-badge&logo=android" alt="Download Muse-Reflex-v10.115.apk"></a>
   &nbsp;
   <a href="https://musereflex.teachunder.com"><img src="https://img.shields.io/badge/Live%20Site-musereflex.teachunder.com-ff6233?style=for-the-badge" alt="Visit Website"></a>
 </p>
@@ -63,23 +63,44 @@
 
 ---
 
+## What's New in v10.115
+
+**Muse Reflex v10.115** (`versionCode 126`) turns the device into a high-speed, on-device routed and guarded execution engine with multi-brain support:
+
+- **Prediction System (`/speculate`)**: Send speculative branch plans (`{when_text, steps:[...]}`) to the tablet before the target screen arrives. The device watches UI events locally (120 ms wait) and executes the matching branch immediately with zero extra cloud round-trip.
+- **Gated `live_frame` Streaming (`LiveStream` / `live_frame` / `/stream`)**: High-FPS MediaProjection screen streaming for games, video, and canvas tasks, gated by `visual=true` with a per-client budget (120 frames / 10 min) and automatic idle pause/resume.
+- **Emergency Screenshot with Audit & Quota (`screenshot`)**: Standard cap of 2 screenshots / 10 min; passing `emergency=true` with `emergency_reason` (≥ 12 chars) unlocks +3 emergency captures / 10 min logged to `mcp-emergency-audit.log` (still overridden by Privacy Mode).
+- **Subtitle-Only Reply & Instant Native Redirect Bubble (`subtitle`, `voice_next`, `/say`, `/bubble`)**: Displays compact status/response text in a top overlay pill beside the logo. Tapping the pill opens a native rounded reply bubble that queues instructions on `/voice/next` and redirects straight into Muse chat.
+- **Brain Selector (`Muse` / `Codex` / `Antigravity`)**: Switch or pre-select the active AI brain in Settings and inspect status via `/health`, with connection/verification checks and a `never_silent` fallback policy keeping Muse active until the selected brain connects.
+- **Fast Dispatch, Tablet Router & Medium Router (`/fast`, `/tablet_router`, `/decide`, `/router`)**: On-device ~2–3 ms command classification and execution for simple verbs (`home`, `back`, `open <app>`, etc.) plus multi-step Medium Router rules (search + tap first result, open URL, panel + URL, volume %, alarms) without per-step cloud turns.
+- **Route Memory Replay (`route` / `/route`)**: Save verified multi-step workflows with `end_must_have` assertions and replay them on-device with zero re-deciding.
+- **Numbered Targets & OCR Pseudo-Targets (`targets`, `tap_target`)**: Single-read compact numbered tappable targets that automatically merge on-device ML Kit OCR pseudo-targets on sparse or canvas screens, with live label verification before tapping.
+- **Streamed & Guarded Batch Plans (`plan2`, `/lines`, `/steps`)**: Execute 3–8 predictable steps in one guarded batch with `pre.must_have` preconditions, `wait_text` readiness checks, `expect_text` assertions, popup/ad guards, structured problem packets on miss, and `next_state` / `diff` verification.
+- **Future Tap by Name (`future_tap` / `/tap_future`)**: Wait for a UI label to appear and tap it immediately on arrival without client polling loops.
+- **Stroke Engine (`stroke` / `/stroke`)**: Play continuous curved handwriting and drawing stroke batches natively on-tablet in a single call.
+- **Live Floating Panels, Hidden Display & Ad Blocking (`PanelActivity`, `HiddenDisplay`, `CursorOverlay`, `assets/adblock`)**: Multi-panel floating workspace (Study Panel, Panel 3, Browser Panel, Panels 4–6, Front Camera Panel) with Brave-style YouTube/website ad blocking, virtual hidden display sessions, and live visual cursor indicator.
+- **Global Protocol Enforcement Gates (`fast_policy`, `mcpGate`, `safety_gate`)**: Built-in `mcpGate` enforcing duplicate-read blocking (8 s window on unchanged screens), `visual=true` + quota checks on `screenshot` / `live_frame` / `ocr`, foreground package & self-typing guards (`expect_package` / `ai.antigem`), `wait_ms < 500` in legacy `/plan`, and elevated-paste checks.
+
+---
+
 ## What's Inside This Repository
 
 | File / Folder | Description |
 |---|---|
-| `src/com/muse/reflex/` | Full Android Java source (`ServerService.java`, `ReflexAccessibilityService.java`, `MainActivity.java`, `PanelActivity.java`, `OcrEngine.java`, `WordList.java`, `BootReceiver.java`) |
+| `src/com/muse/reflex/` | Full Android Java source (`ServerService.java`, `ReflexAccessibilityService.java`, `MainActivity.java`, `PanelActivity.java`, `LiveStream.java`, `HiddenDisplay.java`, `HiddenHelper.java`, `CursorOverlay.java`, `OcrEngine.java`, `WordList.java`, `BootReceiver.java`, `Token.java`) |
+| `assets/` | Bundled browser extensions & overlays (`adblock/`, `cursor/`, `messaging/`) |
 | `skills/android_phone_control/` | Phone-control skill (`SKILL.md` + `skill.yaml`) so Muse applies the fast method from message #1 |
 | `skills/text-node-batch-control/` | Superfast text-node batching skill (`SKILL.md`) |
 | `tools/reflex-client.py` | Persistent keep-alive Python client for sub-second round trips |
-| `build.sh` & `AndroidManifest.xml` | Reproducible Android build script & manifest |
-| [Releases](https://github.com/Rafiul0008/muse-reflex/releases/latest) | Ready-to-install `Muse-Reflex.apk` (v10.0, arm64, Android 11+), `Muse-Reflex-Veo-Promo.mp4` & `Reflex.A-to-Z.setup.video.mp4` |
+| `build.sh`, `AndroidManifest.xml`, `NOTICES.md` | Reproducible Android build script (`v10.115`, `versionCode 126`), manifest & third-party notices |
+| [Releases](https://github.com/Rafiul0008/muse-reflex/releases/latest) | Ready-to-install `Muse-Reflex-v10.115.apk` / `Muse-Reflex.apk` (v10.115, arm64, Android 11+), `Muse-Reflex-Veo-Promo.mp4` & `Reflex.A-to-Z.setup.video.mp4` |
 
 ---
 
 ## Full Setup, Step by Step
 
 ### 1. Install the APK
-Download `Muse-Reflex.apk` from [Releases](https://github.com/Rafiul0008/muse-reflex/releases/latest) and install it on your Android 11+ phone/tablet. Allow "install from this source" if Android asks.
+Download `Muse-Reflex-v10.115.apk` (or `Muse-Reflex.apk`) from [Releases](https://github.com/Rafiul0008/muse-reflex/releases/latest) and install it on your Android 11+ phone/tablet. Allow "install from this source" if Android asks.
 
 ### 2. Open the app once
 Open **Muse Reflex**. The local HTTP/MCP server starts automatically on port **`8765`**.
@@ -114,11 +135,11 @@ Upload both skill files from `skills/` (`skills/android_phone_control/SKILL.md` 
 ## How the Superfast Response Works
 
 Instead of slow `screenshot → model → 1 tap → screenshot` loops:
-1. **Text nodes first, always.** One `GET /screen` read extracts text, bounds, and clickability (and `POST /browser_text` extracts DOM words in ~80 ms).
-2. **Reconstruct, then plan the whole sequence.** Single-letter nodes are rebuilt in order before the first tap.
-3. **One batched plan on-device.** Steps (`tap_text`, `type_text`, `wait_text`, `key`, `swipe`) execute locally via `/plan`, `/planner`, or `/lines`.
-4. **Instant / check / wait routes.** `/instant`, `/check`, `/wait`, and change-gated `/stream` avoid unnecessary screenshots.
-5. **Persistent keep-alive client** (`tools/reflex-client.py`) + **on-device ML Kit OCR fallback** (`GET /ocr`).
+1. **Route & replay first.** `fast_dispatch` / Tablet Router (~2–3 ms), Medium Router (built-in multi-step rules), and Route Memory (`route`) handle known commands and workflows locally with zero extra model turns.
+2. **Compact targets + OCR pseudo-targets.** `targets` extracts numbered tappable targets in one read and auto-merges on-device ML Kit OCR pseudo-targets (`OcrEngine`) on sparse/canvas screens; `early_scan` and `diff` avoid duplicate reads.
+3. **Guarded & speculative batches on-device.** `plan2`, `/lines`, `/steps`, `future_tap`, `stroke`, and `/speculate` execute multi-step plans, handwriting batches, and predicted branches locally with precondition checks and `next_state` verification.
+4. **Gated visual capture only when needed.** Change-gated `live_frame` / `/stream` handles real-time visual tasks under quota, while `screenshot` is reserved for genuinely visual fallbacks (with audit-logged emergency quota).
+5. **Persistent keep-alive client** (`tools/reflex-client.py`) + **global protocol enforcement gates** (`mcpGate` / `fast_policy`).
 
 ---
 

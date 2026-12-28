@@ -64,6 +64,13 @@ DEPS=(
   shizuku-shared-13.1.5.aar
 )
 
+# Upgrade only. Never silently replace signing identity or omit a baked token.
+[[ -s debug.keystore ]] || { echo "Restore the previous signing keystore locally first."; exit 1; }
+case "${SHARE:-0}" in
+  0) [[ -s token.txt ]] || { echo "Restore original token.txt locally. For an existing device-only build use SHARE=1."; exit 1; } ;;
+  1) ;;
+  *) echo "Invalid SHARE"; exit 1 ;;
+esac
 rm -rf build && mkdir -p build/compiled build/classes build/deps build/apkroot
 CP="$AJAR"
 for d in "${DEPS[@]}"; do
@@ -89,9 +96,9 @@ done
 
 $BT/aapt2 compile --dir res -o build/compiled.zip
 $BT/aapt2 link -o build/unsigned.apk -I $AJAR --manifest AndroidManifest.xml \
-  --min-sdk-version 30 --target-sdk-version 36 --version-code 10 --version-name 10.0 \
+  --min-sdk-version 30 --target-sdk-version 36 --version-code 126 --version-name 10.115 \
   build/compiled.zip
-# Token injection: default the user build bakes token.txt; SHARE=1 leaves empty
+# Token injection: default user build bakes token.txt; SHARE=1 leaves empty
 # so the shareable APK contains no shared secret (per-device token instead).
 mkdir -p build/gensrc/com/muse/reflex
 if [ "${SHARE:-0}" = "1" ] || [ ! -f token.txt ]; then BAKED=""; else BAKED=$(cat token.txt); fi
@@ -112,11 +119,6 @@ if [ -d build/apkroot/assets ] || [ -d build/apkroot/lib ]; then
   (cd build/apkroot && zip -qr ../unsigned.apk assets lib 2>/dev/null || true)
 fi
 $BT/zipalign -f 4 build/unsigned.apk build/aligned.apk
-if [ ! -f debug.keystore ]; then
-  $JAVA_HOME/bin/keytool -genkeypair -keystore debug.keystore -storepass android \
-    -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Muse Reflex Debug,O=Muse,C=IN" >/dev/null 2>&1
-fi
 $BT/apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android \
   --out reflex-helper.apk build/aligned.apk
 $BT/apksigner verify --print-certs reflex-helper.apk | head -3

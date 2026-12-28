@@ -26,16 +26,18 @@ import java.util.Map;
 
 public class ServerService extends Service {
     static final int PORT = 8765;
-    static final String VERSION = "10.0";
+    static final String VERSION = "10.115";
     static volatile boolean running = false;
     static volatile ServerService instance = null;
     // Live panel state for the app UI toggles (updated on main thread).
     static volatile boolean studyPanelOn = false;
     static volatile boolean browserPanelOn = false;
+    static volatile String browserPanelError = "";
     static volatile String browserLastUrl = "";
     static volatile String browserLastTitle = "";
     static volatile boolean browserPlayingUi = false;
     static volatile boolean thirdPanelOn = false;
+    static final boolean[] extraPanelOn = new boolean[3]; // Panel 4/5/6, off by default (battery)
     static volatile String thirdLastUrl = "";
 
     // ---------- v8 settings (General / MCP Tools / Privacy Mode) ----------
@@ -53,24 +55,166 @@ public class ServerService extends Service {
     boolean toolClipboard() { return prefBool(this, "tool_clipboard", true); }
     boolean privacyMode() { return prefBool(this, "privacy_mode", false); }
     boolean authEnabled() { return prefBool(this, "auth_enabled", true); }
+    boolean adBlocking() { return prefBool(this, "ad_blocking", true); }
     // Fast Mode (Freefall-style) feature toggles, shown in the app UI.
     boolean fastStreaming() { return prefBool(this, "fast_streaming", true); }
     boolean fastLines() { return prefBool(this, "fast_lines", true); }
     boolean fastInstant() { return prefBool(this, "fast_instant", true); }
-    boolean fastCheckEnabled() { return prefBool(this, "fast_check", true); }
     boolean safetyGate() { return prefBool(this, "safety_gate", true); }
     boolean pauseOnTouch() { return prefBool(this, "pause_on_touch", true); }
     boolean dryRunDefault() { return prefBool(this, "dry_run_default", false); }
-    boolean plannerMode() { return prefBool(this, "planner_mode", true); }
-    boolean continuousSession() { return prefBool(this, "continuous_session", true); }
-    boolean fastWaitEnabled() { return prefBool(this, "fast_wait", true); }
+    // Hidden display / settle / pre-warm / cleanup (v10.58, own design).
+    boolean hiddenDisplayEnabled() { return prefBool(this, "hidden_display", true); }
+    boolean hiddenPrewarm() { return prefBool(this, "hidden_prewarm_v2", false); } // default OFF: warm hidden display caused scroll jitter (28% CPU idle, 2026-12-26)
+    boolean screenSettleEnabled() { return prefBool(this, "screen_settle", true); }
+    boolean hiddenCleanup() { return prefBool(this, "hidden_cleanup", true); }
+    boolean fastTextNodes() { return prefBool(this, "fast_text_nodes", true); }
+    // OsmoDive-inspired speed features (v10.66, MIT credit in NOTICES.md).
+    // Ideas reimplemented for Android; no OsmoDive code copied.
+    boolean instantRouter() { return prefBool(this, "instant_router", true); }
+    // Tablet Router (v10.67): the tablet itself decides simple vs hard.
+    // Simple runs on-device at once; hard is handed to Muse untouched.
+    // No new security gate (the user excluded it); existing Safety Gate stays.
+    boolean fastPolicy() { return prefBool(this, "fast_policy", true); }
+    static volatile long lastRouteMs = -1;
+    static final java.util.concurrent.atomic.AtomicLong fastBlocks =
+            new java.util.concurrent.atomic.AtomicLong();
+    boolean tabletRouterEnabled() { return prefBool(this, "tablet_router", true); }
+    static final java.util.concurrent.atomic.AtomicLong tabletSimpleCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong tabletHardCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    // 10.85 Medium Router: deterministic multi-step rules executed
+    // fully on-tablet (no cloud decision per step).
+    boolean mediumRouterEnabled() { return prefBool(this, "medium_router", true); }
+    // 10.92 Stroke Engine: continuous curved-path handwriting on-tablet.
+    boolean strokeEngineEnabled() { return prefBool(this, "stroke_engine", true); }
+    static final java.util.concurrent.atomic.AtomicLong strokeCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong tabletMediumCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong tabletMediumActions =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile String tabletMediumLastRule = "";
+    static volatile long tabletRouterLastAt = 0;
+    static volatile String tabletRouterLastDecision = "";
+    static volatile String tabletRouterLastReason = "";
+    static volatile String tabletRouterLastCommand = "";
+    static volatile long tabletRouterLastDecisionMs = 0;
+    boolean numberedTargets() { return prefBool(this, "numbered_targets", true); }
+    boolean stepStream() { return prefBool(this, "step_stream", true); }
+    boolean earlyScan() { return prefBool(this, "early_scan", true); }
+    boolean scanBudget() { return prefBool(this, "scan_budget", true); }
+    boolean futureTap() { return prefBool(this, "future_tap", true); }
+    // 10.69 Panel Paste: Gecko Sheets grid ignores synthetic typing /
+    // accessibility paste (cell selects, text never lands). Real paste
+    // needs a ClipboardEvent carrying text/plain (+ text/html table for
+    // TSV) dispatched into the page, plus Android clipboard set first.
+    boolean panelPaste() { return prefBool(this, "panel_paste", true); }
+    static final java.util.concurrent.atomic.AtomicLong panelPasteCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long panelPasteLastAt = 0;
+    static volatile String panelPasteLastCell = "";
+    // 10.74 in-loop rescue (OsmoDive loop): name-verify inside the
+    // streamed plan; mismatch stops that line, switches route, counts.
+    static final java.util.concurrent.atomic.AtomicLong selfRescueCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long selfRescueLastAt = 0;
+    static volatile String selfRescueLast = "";
+    // 10.75 invisible internals under Plan2/Warm Start (no new UI):
+    // incremental diff, Plan2 guards, route replay of Muse's plans.
+    static final java.util.concurrent.atomic.AtomicLong diffCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long diffLastMs = 0;
+    static volatile long diffSeq = 0;
+    static final java.util.concurrent.atomic.AtomicLong guardCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile String guardLast = "";
+    static final java.util.concurrent.atomic.AtomicLong routeSaveCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong routeReplayCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong routeMissCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final Object diffLock = new Object();
+    private static java.util.LinkedHashMap<String, JSONObject> diffPrev = null;
+    private static String diffPrevPackage = "";
+    private static final Object routeLock = new Object();
+    // 10.76 live eye + local hand: task-time only. /task_watch start
+    // arms a guard watcher thread (safe labels only) and long-poll
+    // screen-change waits; stop / stop-all / timeout disarms it.
+    static final java.util.concurrent.atomic.AtomicLong liveEyeCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong guardWatchCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong guardWatchFired =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile boolean taskWatchActive = false;
+    static volatile long taskWatchStartedAt = 0;
+    static volatile long taskWatchDeadline = 0;
+    static volatile String taskWatchLastGuard = "";
+    private static volatile String lastMissKey = "";
+    private static volatile long lastMissHash = 0;
+    // Pre-open/Ready: target opened + cell selected in a small panel
+    // while research runs elsewhere, so paste lands at once.
+    boolean preopenEnabled() { return prefBool(this, "preopen_ready", true); }
+    static final java.util.concurrent.atomic.AtomicLong preopenCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long preopenLastAt = 0;
+    static volatile String preopenLast = "";
+    // Task Stream: continuous frames for the whole task only,
+    // auto-stops at task end / stop word (no idle frame-taking).
+    boolean taskStreamEnabled() { return prefBool(this, "task_stream", true); }
+    static volatile boolean taskStreamRunning = false;
+    static volatile String taskStreamId = "";
+    static volatile long taskStreamStartedAt = 0;
+    static final java.util.concurrent.atomic.AtomicLong taskStreamFrames =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong taskStreamChanged =
+            new java.util.concurrent.atomic.AtomicLong();
+    boolean siteSearch() { return prefBool(this, "site_search", true); }
+    boolean smallPrompt() { return prefBool(this, "small_prompt", true); }
+    boolean a11yPrewarm() { return prefBool(this, "a11y_prewarm", true); }
+    boolean adaptiveSettle() { return prefBool(this, "adaptive_settle", true); }
+    static volatile long settleQuietMs = 200; // adapts 80..400 by history
+    static final java.util.concurrent.atomic.AtomicLong futureTapCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long futureTapLastAt = 0;
+    static final java.util.concurrent.atomic.AtomicLong siteSearchCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long siteSearchLastAt = 0;
+    static final java.util.concurrent.atomic.AtomicLong routerCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long routerLastAt = 0;
+    static final java.util.concurrent.atomic.AtomicLong targetsCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long targetsLastAt = 0;
+    static final java.util.concurrent.atomic.AtomicLong stepStreamCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long stepStreamLastAt = 0;
+    static final java.util.concurrent.atomic.AtomicLong earlyScanCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long earlyScanLastAt = 0;
+    // Early-scan snapshot: scanned the moment a command starts forming,
+    // reused while fresh so the decision round-trip reads nothing twice.
+    static volatile JSONObject earlySnapshot = null;
+    static volatile long earlySeq = -1;
+    static volatile long earlySnapshotAt = 0;
+    static volatile JSONArray lastTargets = null;
+    static volatile long lastTargetsAt = 0;
+    static volatile String lastTargetsPackage = "";
+    static volatile long hiddenLastActionAt = 0;
+    static volatile String hiddenLastAction = "";
+    static volatile long settleLastMs = 0;
+    static volatile long settleCount = 0;
 
     // Live Fast Mode status, read by MainActivity for the visible
     // running/idle indicators (updated while the app is open).
     static final java.util.concurrent.atomic.AtomicInteger streamActive =
             new java.util.concurrent.atomic.AtomicInteger();
     static final java.util.concurrent.atomic.AtomicLong streamFramesSent =
-            new java.util.concurrent.atomic.AtomicLong();
+            new java.util.concurrent.atomic.AtomicLong(
+                    System.currentTimeMillis() / 1000);
     static volatile long streamLastFrameAt = 0;
     static volatile long streamStartedAt = 0;
     static final java.util.concurrent.atomic.AtomicInteger linesActive =
@@ -80,39 +224,39 @@ public class ServerService extends Service {
     static volatile long linesLastAt = 0;
     static final java.util.concurrent.atomic.AtomicLong instantCount =
             new java.util.concurrent.atomic.AtomicLong();
-    static volatile long instantLastAt = 0;
-    static final java.util.concurrent.atomic.AtomicLong checkCount =
+    // 10.82 Logo Stop (the user 2026-12-25): hidden stop button on the
+    // overlay logo. While a plan/lines batch runs the logo pill stays
+    // visible and touchable; tapping it stopAll()s immediately.
+    boolean logoStopEnabled() { return prefBool(this, "logo_stop", true); }
+    // 10.83 Live Screen Streaming (MediaProjection) + Route Memory.
+    boolean liveStreamEnabled() { return prefBool(this, "live_stream", true); }
+    boolean routeMemoryEnabled() { return prefBool(this, "route_memory", true); }
+    static final java.util.concurrent.atomic.AtomicLong logoStopCount =
             new java.util.concurrent.atomic.AtomicLong();
-    static volatile long checkLastAt = 0;
+    static volatile long logoStopLastAt = 0;
+    static int execActive() { return (int) plan2Active.get() + linesActive.get(); }
+    /** Logo tap handler: immediate stop-all, counted. */
+    void onLogoStopTap() {
+        if (!logoStopEnabled()) return;
+        logoStopCount.incrementAndGet();
+        logoStopLastAt = System.currentTimeMillis();
+        stopAll();
+        try { CursorOverlay.hide(); } catch (Throwable ignored) {}
+    }
+    private void hideIndicatorNow() {
+        try {
+            android.view.WindowManager wm = (android.view.WindowManager)
+                    getSystemService(WINDOW_SERVICE);
+            if (indicatorView != null) {
+                try { wm.removeView(indicatorView); } catch (Throwable ignored) {}
+                indicatorView = null;
+            }
+            indicatorGen++;
+        } catch (Throwable ignored) {}
+    }
+    static volatile long instantLastAt = 0;
     static final java.util.concurrent.atomic.AtomicLong riskyBlocked =
             new java.util.concurrent.atomic.AtomicLong();
-    // Planner Mode: whole plan in, executed line-by-line as lines land.
-    static final java.util.concurrent.atomic.AtomicInteger plannerActive =
-            new java.util.concurrent.atomic.AtomicInteger();
-    static final java.util.concurrent.atomic.AtomicLong plannerSessions =
-            new java.util.concurrent.atomic.AtomicLong();
-    static final java.util.concurrent.atomic.AtomicLong plannerLines =
-            new java.util.concurrent.atomic.AtomicLong();
-    static volatile long plannerLastAt = 0;
-    static volatile String plannerLastLine = "";
-    // Continuous Session: one connection, frames + commands together.
-    static final java.util.concurrent.atomic.AtomicInteger sessionActive =
-            new java.util.concurrent.atomic.AtomicInteger();
-    static final java.util.concurrent.atomic.AtomicLong sessionTotal =
-            new java.util.concurrent.atomic.AtomicLong();
-    static final java.util.concurrent.atomic.AtomicLong sessionFrames =
-            new java.util.concurrent.atomic.AtomicLong();
-    static final java.util.concurrent.atomic.AtomicLong sessionCommands =
-            new java.util.concurrent.atomic.AtomicLong();
-    static volatile long sessionStartedAt = 0;
-    static volatile long sessionLastAt = 0;
-    // Fast Wait: on-device readiness polling instead of fixed sleeps.
-    static final java.util.concurrent.atomic.AtomicInteger fastWaitActive =
-            new java.util.concurrent.atomic.AtomicInteger();
-    static final java.util.concurrent.atomic.AtomicLong fastWaitCount =
-            new java.util.concurrent.atomic.AtomicLong();
-    static volatile long fastWaitLastAt = 0;
-    static volatile long fastWaitLastMs = 0;
     String prefStr(String key, String dflt) {
         return getSharedPreferences("reflex", MODE_PRIVATE).getString(key, dflt);
     }
@@ -125,6 +269,89 @@ public class ServerService extends Service {
     static void setPrefInt(Context ctx, String key, int v) {
         ctx.getSharedPreferences("reflex", MODE_PRIVATE).edit().putInt(key, v).apply();
     }
+
+    // ---------- Brain selector (10.97) ----------
+    // Two selectable brains behind the SAME phone-control interface
+    // (same port, auth, permissions, Stop, stroke batches):
+    //   muse  - the working Muse AI + Reflex connection (default, active)
+    //   codex - future Codex MCP client; "Not connected" until that
+    //           client itself calls MCP health AND screen_text here.
+    // Selecting Codex never switches control silently: Muse stays the
+    // active brain until Codex is verified, and the UI/health say so.
+    static String brainSelected(Context ctx) {
+        String b = ctx.getSharedPreferences("reflex", MODE_PRIVATE)
+                .getString("brain_mode", "muse");
+        return ("codex".equals(b) || "antigravity".equals(b)) ? b : "muse";
+    }
+    static long prefLong(Context ctx, String key) {
+        return ctx.getSharedPreferences("reflex", MODE_PRIVATE).getLong(key, 0L);
+    }
+    static void setPrefLong(Context ctx, String key, long v) {
+        ctx.getSharedPreferences("reflex", MODE_PRIVATE).edit().putLong(key, v).apply();
+    }
+    /** Codex counts as connected only after ITS OWN MCP client has
+     *  successfully called health and screen_text (recorded below),
+     *  and was seen recently. Anything else is "Not connected". */
+    static boolean brainVerified(Context ctx, String brain) {
+        return prefLong(ctx, brain + "_health_at") > 0
+                && prefLong(ctx, brain + "_screen_text_at") > 0;
+    }
+    static boolean brainConnectedNow(Context ctx, String brain) {
+        if (!brainVerified(ctx, brain)) return false;
+        long last = Math.max(prefLong(ctx, brain + "_health_at"),
+                prefLong(ctx, brain + "_screen_text_at"));
+        return System.currentTimeMillis() - last < 15 * 60 * 1000L;
+    }
+    static boolean codexVerified(Context ctx) {
+        return brainVerified(ctx, "codex");
+    }
+    static boolean codexConnectedNow(Context ctx) {
+        return brainConnectedNow(ctx, "codex");
+    }
+    static String brainActive(Context ctx) {
+        // The user's explicit selection IS the switch (never silent:
+        // it only changes when they tap the selector). Codex becomes
+        // active only while selected AND verified-connected; if it
+        // drops, Muse stays active and health/UI say why.
+        String sel = brainSelected(ctx);
+        if (!"muse".equals(sel) && brainConnectedNow(ctx, sel))
+            return sel;
+        return "muse";
+    }
+    static JSONObject brainJson(Context ctx) throws Exception {
+        JSONObject b = new JSONObject();
+        String sel = brainSelected(ctx);
+        boolean verified = codexVerified(ctx);
+        boolean connected = codexConnectedNow(ctx);
+        b.put("selected", sel);
+        b.put("active", brainActive(ctx));
+        b.put("muse_status", "connected");
+        b.put("codex_status", connected ? "connected" : "not_connected");
+        b.put("codex_verified", verified);
+        b.put("codex_health_at", prefLong(ctx, "codex_health_at"));
+        b.put("codex_screen_text_at", prefLong(ctx, "codex_screen_text_at"));
+        b.put("codex_client", ctx.getSharedPreferences("reflex", MODE_PRIVATE)
+                .getString("codex_client", ""));
+        boolean agVerified = brainVerified(ctx, "antigravity");
+        boolean agConnected = brainConnectedNow(ctx, "antigravity");
+        b.put("antigravity_status",
+                agConnected ? "connected" : "not_connected");
+        b.put("antigravity_verified", agVerified);
+        b.put("antigravity_health_at",
+                prefLong(ctx, "antigravity_health_at"));
+        b.put("antigravity_screen_text_at",
+                prefLong(ctx, "antigravity_screen_text_at"));
+        b.put("antigravity_client",
+                ctx.getSharedPreferences("reflex", MODE_PRIVATE)
+                        .getString("antigravity_client", ""));
+        b.put("switch_policy", "never_silent");
+        if (!"muse".equals(sel) && !brainConnectedNow(ctx, sel))
+            b.put("notice", sel + " is selected but not connected. "
+                    + "Muse remains the active brain; nothing was switched.");
+        return b;
+    }
+    // Last MCP clientInfo name seen on initialize (per process).
+    static volatile String lastMcpClient = "";
 
     private static final java.util.regex.Pattern EMAIL_RE =
             java.util.regex.Pattern.compile(
@@ -258,14 +485,40 @@ public class ServerService extends Service {
         try{
             if(foregroundNotification==null) return;
             int type = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    | (camera ? android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0);
+                    | (camera ? android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0)
+                    // Grant-survival (the user 2026-12-25): dropping the
+                    // mediaProjection FGS type kills the projection and
+                    // forces a re-grant. Once granted, always keep it.
+                    | (LiveStream.granted
+                        ? android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION : 0)
+                    | (listenEnabled() && micPermissionGranted()
+                        ? android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0);
             startForeground(1, foregroundNotification, type);
             android.util.Log.i("ReflexCamera","foreground type camera="+camera);
         }catch(Throwable t){
             android.util.Log.e("ReflexCamera","foreground type failed camera="+camera,t);
             try{ startForeground(1, foregroundNotification,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    | (LiveStream.granted
+                        ? android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION : 0));
             }catch(Throwable ignored){}
+        }
+    }
+
+    /** 10.83: after the user grants screen capture, promote the FGS
+     *  to include mediaProjection type (required before
+     *  createVirtualDisplay on Android 14+). */
+    void enableProjectionType() {
+        try {
+            if (foregroundNotification == null) return;
+            int type = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    | android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    | (cameraPanelOn ? android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0)
+                    | (listenEnabled() && micPermissionGranted()
+                        ? android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0);
+            startForeground(1, foregroundNotification, type);
+        } catch (Throwable t) {
+            android.util.Log.e("ReflexLive", "projection FGS type failed", t);
         }
     }
 
@@ -287,10 +540,13 @@ public class ServerService extends Service {
             running = true;
             new Thread(this::serve, "reflex-http").start();
         }
+        if (listenEnabled()) startListen();
+        startHiddenHousekeeping();
         return START_STICKY;
     }
 
     @Override public void onDestroy() {
+        stopListenInternal();
         running = false;
         if (instance == this) instance = null;
         studyPanelOn = false; browserPanelOn = false;
@@ -381,8 +637,7 @@ public class ServerService extends Service {
                 // flushed back before the next line is even sent, instead of
                 // buffering the whole body first (Freefall-style streaming).
                 if (method.equals("POST")
-                        && (path.equals("/lines") || path.equals("/planner")
-                            || path.equals("/session"))
+                        && (path.equals("/lines") || path.equals("/steps"))
                         && headers.getOrDefault("transfer-encoding", "")
                                 .toLowerCase().contains("chunked")) {
                     if (!isAuthed(headers)) {
@@ -508,11 +763,9 @@ public class ServerService extends Service {
     /** Toggle gate for the duplex fast routes; null means allowed. */
     private String fastGateError(String path) {
         if (path.equals("/lines") && !fastLines())
-            return "line-by-line commands are OFF (turn on in Muse Reflex > Fast Mode)";
-        if (path.equals("/planner") && !plannerMode())
-            return "planner mode is OFF (turn on in Muse Reflex > Fast Mode)";
-        if (path.equals("/session") && !continuousSession())
-            return "continuous session is OFF (turn on in Muse Reflex > Fast Mode)";
+            return "streamed plan is OFF (turn on in Muse Reflex > Fast Mode)";
+        if (path.equals("/steps") && !stepStream())
+            return "step stream is OFF (turn on in Muse Reflex > Fast Mode)";
         return null;
     }
 
@@ -525,14 +778,72 @@ public class ServerService extends Service {
                 respondJson(out, 401, err("unauthorized"), keepAlive); return keepAlive;
             }
             ReflexAccessibilityService a11y = ReflexAccessibilityService.instance;
-            if (!path.equals("/health")) showToolIndicator(method + " " + path);
+            // 10.84: task activity auto-resumes idle-paused live stream.
+            if (!path.equals("/health") && !path.equals("/subtitle")
+                    && !path.equals("/subtitle/clear") && !path.equals("/say")
+                    && !path.equals("/bubble") && !path.equals("/mode")
+                    && !path.equals("/listen") && !path.startsWith("/voice"))
+                LiveStream.touch();
+            if (!path.equals("/health") && !path.equals("/subtitle")
+                    && !path.equals("/subtitle/clear") && !path.equals("/say")
+                    && !path.equals("/bubble") && !path.equals("/mode")
+                    && !path.equals("/listen") && !path.startsWith("/voice"))
+                showToolIndicator(method + " " + path);
             try {
                 if (method.equals("GET") && path.equals("/health")) {
                     respondJson(out, 200, healthJson(a11y), keepAlive);
+                } else if ((path.equals("/subtitle") || path.equals("/say")
+                        || path.equals("/bubble"))
+                        && (method.equals("GET") || method.equals("POST"))) {
+                    respondJson(out, 200, subtitleControl(
+                            method.equals("POST") ? parseBody(body)
+                                    : new JSONObject()), keepAlive);
+                } else if (method.equals("POST") && path.equals("/subtitle/clear")) {
+                    JSONObject clr = new JSONObject(); clr.put("clear", true);
+                    respondJson(out, 200, subtitleControl(clr), keepAlive);
+                } else if (path.equals("/mode")
+                        && (method.equals("GET") || method.equals("POST"))) {
+                    respondJson(out, 200, voiceModeControl(
+                            method.equals("POST") ? parseBody(body)
+                                    : new JSONObject()), keepAlive);
+                } else if (path.equals("/listen")
+                        && (method.equals("GET") || method.equals("POST"))) {
+                    respondJson(out, 200, listenControl(
+                            method.equals("POST") ? parseBody(body)
+                                    : new JSONObject()), keepAlive);
+                } else if ((path.equals("/voice/next") || path.equals("/voice"))
+                        && method.equals("GET")) {
+                    respondJson(out, 200,
+                            voiceNext(parseQuery(fullPath)), keepAlive);
+                } else if (method.equals("POST") && path.equals("/voice/ack")) {
+                    respondJson(out, 200, voiceAck(parseBody(body)), keepAlive);
+                } else if (method.equals("POST") && path.equals("/voice/clear")) {
+                    synchronized (voiceQueue) { voiceQueue.clear(); }
+                    JSONObject vo = new JSONObject();
+                    vo.put("ok", true); vo.put("cleared", true);
+                    respondJson(out, 200, vo, keepAlive);
                 } else if (method.equals("POST") && path.equals("/panel")) {
                     respondJson(out, 200, showPanel(parseBody(body)), keepAlive);
                 } else if (method.equals("POST") && path.equals("/panel3")) {
                     respondJson(out, 200, showThirdPanel(parseBody(body)), keepAlive);
+                } else if (method.equals("POST") && (path.equals("/panel4")
+                        || path.equals("/panel5") || path.equals("/panel6"))) {
+                    respondJson(out, 200, showExtraPanel(
+                            path.charAt(6) - '4', parseBody(body)), keepAlive);
+                } else if (method.equals("POST") && path.equals("/panel_layout")) {
+                    respondJson(out, 200, panelLayout(parseBody(body)), keepAlive);
+                } else if (method.equals("POST") && (path.equals("/panel_js")
+                        || path.equals("/panel_type"))) {
+                    respondJson(out, 200, panelJs(parseBody(body)), keepAlive);
+                } else if (method.equals("POST") && path.equals("/panel_desktop")) {
+                    respondJson(out, 200, panelDesktop(parseBody(body)), keepAlive);
+                } else if (method.equals("POST") && path.equals("/panel_agent")) {
+                    respondJson(out, 200, panelAgent(parseBody(body)), keepAlive);
+                } else if (path.equals("/panel_agents")
+                        && (method.equals("GET") || method.equals("POST"))) {
+                    respondJson(out, 200, panelAgents(
+                            method.equals("POST") ? parseBody(body)
+                                    : new JSONObject()), keepAlive);
                 } else if (path.equals("/browser_text") && (method.equals("GET") || method.equals("POST"))) {
                     respondJson(out, 200, browserPageText(parseBody(body)), keepAlive);
                 } else if (method.equals("POST") && path.equals("/camera")) {
@@ -541,6 +852,14 @@ public class ServerService extends Service {
                     respondJson(out, 200, closePanel(), keepAlive);
                 } else if (path.equals("/mcp")) {
                     handleMcpHttp(method, body, out, keepAlive);
+                } else if (method.equals("POST") && path.equals("/stroke")) {
+                    if (!strokeEngineEnabled()) {
+                        respondJson(out, 403, err("stroke engine is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    strokeBatchStream(a11y, parseBody(body), out);
+                    return false;
                 } else if (method.equals("POST") && path.equals("/shell")) {
                     respondJson(out, 200, runShell(parseBody(body)), keepAlive);
                 } else if (method.equals("GET") && path.equals("/files")) {
@@ -556,11 +875,49 @@ public class ServerService extends Service {
                 } else if (method.equals("POST") && path.equals("/stop")) {
                     // Stop-all: bump the generation every running stream /
                     // lines session / plan / type-loop checks between steps.
-                    long gen = stopAll();
+                    long gen = stopAll(); CursorOverlay.hide();
                     JSONObject o = new JSONObject();
                     o.put("ok", true); o.put("stopped", true);
                     o.put("generation", gen); o.put("stopped_at", lastStopAt);
                     respondJson(out, 200, o, keepAlive);
+                } else if (path.equals("/hidden")
+                        && (method.equals("GET") || method.equals("POST"))) {
+                    if (!hiddenDisplayEnabled()) {
+                        respondJson(out, 403, err("hidden display is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    JSONObject req = method.equals("POST") ? parseBody(body)
+                            : new JSONObject();
+                    if (req.optString("action", "").equals("screenshot")) {
+                        int slot = req.optInt("slot", 0);
+                        HiddenDisplay.Session hs = HiddenDisplay.get(slot);
+                        if (hs == null) {
+                            respondJson(out, 404, err("no hidden session slot " + slot),
+                                    keepAlive);
+                        } else if (privacyMode()) {
+                            respondJson(out, 403, err("screenshot disabled by Privacy Mode"),
+                                    keepAlive);
+                        } else {
+                            respond(out, 200, "image/jpeg",
+                                    HiddenDisplay.screenshotJpeg(hs,
+                                            req.optInt("w", 1000),
+                                            req.optInt("q", 70)), keepAlive);
+                        }
+                    } else {
+                        respondJson(out, 200, applyPrivacy(hiddenControl(a11y, req)),
+                                keepAlive);
+                    }
+                } else if (path.equals("/settle")
+                        && (method.equals("GET") || method.equals("POST"))) {
+                    if (!screenSettleEnabled()) {
+                        respondJson(out, 403, err("screen settle is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    JSONObject req = method.equals("POST") ? parseBody(body)
+                            : new JSONObject();
+                    respondJson(out, 200, settleControl(a11y, req), keepAlive);
                 } else if (method.equals("POST") && path.equals("/instant")) {
                     if (!fastInstant()) {
                         respondJson(out, 403, err("instant commands are OFF"
@@ -569,11 +926,140 @@ public class ServerService extends Service {
                     }
                     JSONObject req = parseBody(body);
                     respondJson(out, 200, instant(a11y, req), keepAlive);
+                } else if (method.equals("POST")
+                        && (path.equals("/fast") || path.equals("/tablet_router")
+                            || path.equals("/decide"))) {
+                    if (!tabletRouterEnabled()) {
+                        respondJson(out, 403, err("tablet router is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    respondJson(out, 200,
+                            fastDispatch(a11y, parseBody(body), path.equals("/fast")),
+                            keepAlive);
+                } else if (method.equals("POST") && path.equals("/router")) {
+                    if (!instantRouter()) {
+                        respondJson(out, 403, err("instant router is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    respondJson(out, 200,
+                            applyPrivacy(router(a11y, parseBody(body))), keepAlive);
+                } else if (path.equals("/targets")
+                        && (method.equals("GET") || method.equals("POST"))) {
+                    if (!numberedTargets()) {
+                        respondJson(out, 403, err("numbered targets are OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    if (a11y == null) {
+                        respondJson(out, 503, err("accessibility not enabled"), keepAlive);
+                        return keepAlive;
+                    }
+                    JSONObject req = method.equals("POST") ? parseBody(body)
+                            : new JSONObject();
+                    respondJson(out, 200,
+                            applyPrivacy(targetsJson(a11y, req)), keepAlive);
+                } else if (method.equals("POST") && path.equals("/tap_target")) {
+                    if (!numberedTargets()) {
+                        respondJson(out, 403, err("numbered targets are OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    if (a11y == null) {
+                        respondJson(out, 503, err("accessibility not enabled"), keepAlive);
+                        return keepAlive;
+                    }
+                    respondJson(out, 200,
+                            applyPrivacy(tapTarget(a11y, parseBody(body))), keepAlive);
+                } else if (path.equals("/early_scan")
+                        && (method.equals("GET") || method.equals("POST"))) {
+                    if (!earlyScan()) {
+                        respondJson(out, 403, err("early scan is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    if (a11y == null) {
+                        respondJson(out, 503, err("accessibility not enabled"), keepAlive);
+                        return keepAlive;
+                    }
+                    JSONObject req = method.equals("POST") ? parseBody(body)
+                            : new JSONObject();
+                    respondJson(out, 200,
+                            applyPrivacy(earlyScanJson(a11y, req)), keepAlive);
+                } else if (method.equals("POST")
+                        && (path.equals("/future_tap")
+                            || path.equals("/tap_future"))) {
+                    if (!futureTap()) {
+                        respondJson(out, 403, err("future tap is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    if (a11y == null) {
+                        respondJson(out, 503, err("accessibility not enabled"), keepAlive);
+                        return keepAlive;
+                    }
+                    respondJson(out, 200,
+                            applyPrivacy(futureTapEndpoint(a11y, parseBody(body))),
+                            keepAlive);
+} else if (method.equals("POST") && path.equals("/speculate")) {
+                    if (a11y == null) {
+                        respondJson(out, 503, err("accessibility not enabled"), keepAlive);
+                        return keepAlive;
+                    }
+                    respondJson(out, 200,
+                            applyPrivacy(speculateEndpoint(a11y, parseBody(body))),
+                            keepAlive);
+                } else if (method.equals("POST") && path.equals("/panel_paste")) {
+                    if (!panelPaste()) {
+                        respondJson(out, 403, err("panel paste is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    respondJson(out, 200, panelPasteEndpoint(parseBody(body)),
+                            keepAlive);
+                } else if (method.equals("POST") && path.equals("/task_stream")) {
+                    if (!taskStreamEnabled()) {
+                        respondJson(out, 403, err("task stream is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    respondJson(out, 200,
+                            taskStreamControl(a11y, parseBody(body)), keepAlive);
+                } else if (method.equals("POST") && path.equals("/preopen")) {
+                    if (!preopenEnabled()) {
+                        respondJson(out, 403, err("pre-open ready is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    respondJson(out, 200, preopen(parseBody(body)), keepAlive);
+                } else if (method.equals("POST") && path.equals("/task_watch")) {
+                    if (a11y == null) {
+                        respondJson(out, 503, err("accessibility not enabled"), keepAlive);
+                        return keepAlive;
+                    }
+                    respondJson(out, 200,
+                            applyPrivacy(taskWatch(a11y, parseBody(body))), keepAlive);
+                } else if (method.equals("POST") && path.equals("/diff")) {
+                    if (a11y == null) {
+                        respondJson(out, 503, err("accessibility not enabled"), keepAlive);
+                        return keepAlive;
+                    }
+                    respondJson(out, 200,
+                            applyPrivacy(diffJson(a11y, parseBody(body))), keepAlive);
+                } else if (method.equals("POST") && path.equals("/route")) {
+                    respondJson(out, 200,
+                            applyPrivacy(routeEndpoint(a11y, parseBody(body))), keepAlive);
                 } else if (a11y == null) {
                     respondJson(out, 503, err("accessibility not enabled"), keepAlive);
                 } else if (method.equals("GET") && path.equals("/screen")) {
                     respondJson(out, 200, applyPrivacy(a11y.screenJson()), keepAlive);
                 } else if (method.equals("GET") && path.equals("/screenshot")) {
+                    if (fastPolicy()
+                            && !"1".equals(parseQuery(fullPath).get("visual"))) {
+                        respondJson(out, 403, slowPathError(), keepAlive);
+                        return keepAlive;
+                    }
                     if (privacyMode()) {
                         respondJson(out, 403, err("screenshot disabled by Privacy Mode"
                                 + " (turn Privacy Mode off in Muse Reflex to allow)"),
@@ -584,9 +1070,12 @@ public class ServerService extends Service {
                     // coords, clamped; then downscale to max width w).
                     // Defaults unchanged: w=1000, q=70, full screen.
                     Map<String, String> q = parseQuery(fullPath);
+                    boolean small = smallPrompt()
+                            && ("1".equals(q.get("small"))
+                                || "true".equalsIgnoreCase(q.getOrDefault("small", "")));
                     respond(out, 200, "image/jpeg", a11y.screenshotJpeg(
-                            intParam(q, "w", 1000, 50, 4000),
-                            intParam(q, "q", 70, 10, 95),
+                            intParam(q, "w", small ? 700 : 1000, 50, 4000),
+                            intParam(q, "q", small ? 55 : 70, 10, 95),
                             optIntParam(q, "x1"), optIntParam(q, "y1"),
                             optIntParam(q, "x2"), optIntParam(q, "y2")), keepAlive);
                 } else if (method.equals("GET") && path.equals("/watch")) {
@@ -643,22 +1132,7 @@ public class ServerService extends Service {
                 } else if (method.equals("POST") && path.equals("/tap_node")) {
                     respondJson(out, 200,
                             applyPrivacy(tapNode(a11y, parseBody(body))), keepAlive);
-                } else if (path.equals("/wait") && (method.equals("GET") || method.equals("POST"))) {
-                    if (!fastWaitEnabled()) {
-                        respondJson(out, 403, err("fast wait is OFF"
-                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
-                        return keepAlive;
-                    }
-                    JSONObject req = method.equals("POST") ? parseBody(body) : null;
-                    respondJson(out, 200,
-                            applyPrivacy(fastWait(a11y, parseQuery(fullPath), req)),
-                            keepAlive);
                 } else if (path.equals("/wait_text") && (method.equals("GET") || method.equals("POST"))) {
-                    if (!fastWaitEnabled()) {
-                        respondJson(out, 403, err("fast wait is OFF"
-                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
-                        return keepAlive;
-                    }
                     Map<String,String> q = parseQuery(fullPath);
                     JSONObject req = method.equals("POST") ? parseBody(body) : new JSONObject();
                     String text = req.optString("text", q.getOrDefault("text",""));
@@ -676,17 +1150,52 @@ public class ServerService extends Service {
                     JSONObject o = new JSONObject();
                     o.put("ok", globalAction(a11y, action)); o.put("action", action);
                     respondJson(out, 200, o, keepAlive);
-                } else if (path.equals("/check")
-                        && (method.equals("GET") || method.equals("POST"))) {
-                    if (!fastCheckEnabled()) {
-                        respondJson(out, 403, err("fast check is OFF"
+                } else if (method.equals("POST") && path.equals("/cursor")) {
+                    JSONObject req = parseBody(body);
+                    JSONObject o = new JSONObject();
+                    if (req.optBoolean("hide", false)) CursorOverlay.hide();
+                    else {
+                        float cx = (float) req.optDouble("x", 0);
+                        float cy = (float) req.optDouble("y", 0);
+                        boolean hand = req.has("hand")
+                                ? req.optBoolean("hand", false)
+                                : a11y != null && a11y.isClickableAt(cx, cy);
+                        CursorOverlay.show(this, cx, cy,
+                                req.optBoolean("click", true), hand);
+                        o.put("cursor_hand", hand);
+                    }
+                    o.put("ok", true); o.put("cursor_overlay", CursorOverlay.enabled(this));
+                    respondJson(out, 200, o, keepAlive);
+                } else if (method.equals("GET") && path.equals("/frame")) {
+                    if (!liveStreamEnabled()) {
+                        respondJson(out, 403, err("live stream is OFF"
                                 + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
                         return keepAlive;
                     }
-                    JSONObject req = method.equals("POST") ? parseBody(body) : null;
-                    respondJson(out, 200,
-                            applyPrivacy(fastCheck(a11y, parseQuery(fullPath), req)),
-                            keepAlive);
+                    if (privacyMode()) {
+                        respondJson(out, 403, err("frame disabled by Privacy Mode"), keepAlive);
+                        return keepAlive;
+                    }
+                    Map<String, String> fq = parseQuery(fullPath);
+                    byte[] jpeg = LiveStream.latestJpeg(
+                            intParam(fq, "w", 700, 50, 2000),
+                            intParam(fq, "q", 55, 10, 95));
+                    if (jpeg == null) {
+                        // Auto-recover: pop the system grant dialog
+                        // directly (throttled) so the user only taps
+                        // "Start now" — no navigating to Fast Mode.
+                        LiveStream.maybePromptGrant(this);
+                        JSONObject fo = new JSONObject();
+                        fo.put("ok", false);
+                        fo.put("error", "live stream not granted yet");
+                        fo.put("grant_step", "Open Muse Reflex > Server > Fast Mode > "
+                                + "12. Live Screen Streaming > Grant screen capture, "
+                                + "then tap Start now in the system dialog");
+                        fo.put("live_stream_granted", LiveStream.granted);
+                        respondJson(out, 409, fo, keepAlive);
+                        return keepAlive;
+                    }
+                    respond(out, 200, "image/jpeg", jpeg, keepAlive);
                 } else if (method.equals("GET") && path.equals("/stream")) {
                     if (!fastStreaming()) {
                         respondJson(out, 403, err("screen streaming is OFF"
@@ -702,8 +1211,7 @@ public class ServerService extends Service {
                     streamFrames(a11y, parseQuery(fullPath), out);
                     return false; // multipart stream ends the connection
                 } else if (method.equals("POST")
-                        && (path.equals("/lines") || path.equals("/planner")
-                            || path.equals("/session"))) {
+                        && (path.equals("/lines") || path.equals("/steps"))) {
                     String gate = fastGateError(path);
                     if (gate != null) {
                         respondJson(out, 403, err(gate), keepAlive);
@@ -713,6 +1221,14 @@ public class ServerService extends Service {
                     // each NDJSON result as its line completes.
                     streamLinesBody(a11y, body, parseQuery(fullPath), out,
                             path.substring(1));
+                    return false;
+                } else if (method.equals("POST") && path.equals("/plan2")) {
+                    if (!plan2Enabled()) {
+                        respondJson(out, 403, err("plan2 executor is OFF"
+                                + " (turn on in Muse Reflex > Fast Mode)"), keepAlive);
+                        return keepAlive;
+                    }
+                    streamPlan2(a11y, parseBody(body), out);
                     return false;
                 } else if (method.equals("POST") && path.equals("/plan")) {
                     JSONObject req = parseBody(body);
@@ -754,9 +1270,12 @@ public class ServerService extends Service {
      *  (needs "display over other apps" grant) for banner_wait seconds. */
     private volatile long indicatorUntil = 0;
     private android.view.View indicatorView = null;
+    private android.widget.TextView indicatorTextView = null;
     private int indicatorGen = 0;
     private void showToolIndicator(String label) {
         if (!prefBool(this, "tool_indicator", true)) return;
+        if (subtitleView != null && (subtitleUntil == 0
+                || subtitleUntil > System.currentTimeMillis())) return;
         try {
             NotificationManager nm =
                     (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -772,18 +1291,32 @@ public class ServerService extends Service {
         indicatorUntil = System.currentTimeMillis() + secs * 1000L;
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             try {
+                // the user 2026-12-26: while the watcher/tool calls keep
+                // coming, ONE logo stays in place spinning at the
+                // same speed -- never recreated, never popping in
+                // and out. indicatorUntil was just extended above;
+                // the hide check below re-reads it, so the logo
+                // disappears by itself once calls stop (watcher off).
+                if (indicatorView != null) {
+                    // S on screenshot/stream, O on OCR, else blank
+                    // (the user's earlier setting -- keep it).
+                    if (indicatorTextView != null) {
+                        String ll2 = label.toLowerCase();
+                        indicatorTextView.setText(
+                                (ll2.contains("screenshot")
+                                        || ll2.contains("/stream")) ? "  S"
+                                : ll2.contains("ocr") ? "  O" : "");
+                    }
+                    return;
+                }
                 android.view.WindowManager wm = (android.view.WindowManager)
                         getSystemService(WINDOW_SERVICE);
                 android.widget.LinearLayout tv = new android.widget.LinearLayout(this);
                 tv.setOrientation(android.widget.LinearLayout.HORIZONTAL);
                 tv.setGravity(android.view.Gravity.CENTER);
-                android.graphics.drawable.GradientDrawable bg =
-                        new android.graphics.drawable.GradientDrawable();
-                bg.setColor(0xCC1C1F26);
-                bg.setCornerRadius(999f);
-                tv.setBackground(bg);
-                tv.setClipToOutline(true);
-                tv.setPadding(12, 4, 16, 4);
+                // Only the logo: no black pill/border behind it.
+                tv.setBackground(null);
+                tv.setPadding(0, 0, 0, 0);
                 android.widget.ImageView logo = new android.widget.ImageView(this);
                 int logoId = getResources().getIdentifier(
                         "skydive_logo", "drawable", getPackageName());
@@ -804,14 +1337,22 @@ public class ServerService extends Service {
                 txt.setText("");
                 txt.setTextSize(12);
                 txt.setTextColor(0xFFFFFFFF);
+                indicatorTextView = txt;
                 tv.addView(txt);
+                if (logoStopEnabled()) {
+                    tv.setClickable(true);
+                    tv.setOnClickListener(v -> onLogoStopTap());
+                    logo.setClickable(true);
+                    logo.setOnClickListener(v -> onLogoStopTap());
+                }
                 android.view.WindowManager.LayoutParams lp =
                         new android.view.WindowManager.LayoutParams(
                                 android.view.WindowManager.LayoutParams.WRAP_CONTENT,
                                 android.view.WindowManager.LayoutParams.WRAP_CONTENT,
                                 android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                                 android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                                        | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                                        | (logoStopEnabled() ? 0
+                                                : android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
                                 android.graphics.PixelFormat.TRANSLUCENT);
                 lp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
                 lp.y = 0;
@@ -836,8 +1377,26 @@ public class ServerService extends Service {
                     }
                 });
                 new android.os.Handler(android.os.Looper.getMainLooper())
-                        .postDelayed(() -> {
+                        .postDelayed(new Runnable() {
+                            public void run() {
                             if (gen != indicatorGen) return;
+                            // Watcher still calling: stay up, same
+                            // logo, same spin. Disappear only when
+                            // calls have stopped for banner_wait.
+                            long remain = indicatorUntil
+                                    - System.currentTimeMillis();
+                            if (remain > 0) {
+                                new android.os.Handler(android.os.Looper.getMainLooper())
+                                        .postDelayed(this, remain);
+                                return;
+                            }
+                            // Logo Stop: pill must stay tappable for the
+                            // whole batch, not vanish after banner_wait.
+                            if (logoStopEnabled() && execActive() > 0) {
+                                new android.os.Handler(android.os.Looper.getMainLooper())
+                                        .postDelayed(this, 1000);
+                                return;
+                            }
                             try {
                                 tv.animate().alpha(0f).translationY(-40f)
                                         .setDuration(250)
@@ -847,11 +1406,1413 @@ public class ServerService extends Service {
                                             if (indicatorView == tv) indicatorView = null;
                                         }).start();
                             } catch (Throwable ignored) {}
+                            }
                         }, secs * 1000L);
             } catch (Throwable ignored) {}
         });
     }
 
+
+    // ---------- Silent-mode subtitle bubble ----------
+    // POST /subtitle {"text":"...","duration_ms":8000} pops the response
+    // as text in a pill beside the logo (top-centre overlay) instead of
+    // speaking it. duration_ms 0 = sticky until replaced/cleared; omitted
+    // = auto from text length. {"clear":true} / POST /subtitle/clear
+    // hides it. GET /subtitle returns the current state. Aliases /say
+    // and /bubble do the same. Never touches the tool indicator (S/O).
+    private android.view.View subtitleView = null;
+    private android.widget.TextView subtitleTextView = null;
+    private int subtitleGen = 0;
+    private volatile String subtitleCurrentText = "";
+    private volatile long subtitleUntil = 0;
+
+    // Voice reply mode option: "subtitle" (listen only on the call,
+    // reply pops in the subtitle bubble, never spoken), "silent"
+    // (no spoken confirmations), "full" (talk and explain).
+    String voiceMode() {
+        String m = prefStr("voice_mode", "subtitle");
+        return (m.equals("full") || m.equals("silent")) ? m : "subtitle";
+    }
+
+    private JSONObject voiceModeControl(JSONObject req) throws Exception {
+        JSONObject o = new JSONObject();
+        String m = req.optString("mode", req.optString("voice_mode", ""));
+        if (!m.isEmpty()) {
+            if (!(m.equals("subtitle") || m.equals("silent")
+                    || m.equals("full"))) {
+                o.put("ok", false);
+                o.put("error", "mode must be subtitle, silent or full");
+                o.put("voice_mode", voiceMode());
+        o.put("listen", "/listen");
+        o.put("listen_enabled", listenEnabled());
+        o.put("listen_state", listenState);
+        o.put("listen_lang", listenLang());
+        o.put("mic_permission", micPermissionGranted());
+        o.put("voice_queue_size", voiceQueue.size());
+        o.put("voice_last_text", voiceLastText);
+        o.put("voice_last_at", voiceLastAt);
+                return o;
+            }
+            setPrefStr(this, "voice_mode", m);
+            if (m.equals("subtitle"))
+                setPrefBool(this, "subtitle_bubble", true);
+        }
+        o.put("ok", true); o.put("voice_mode", voiceMode());
+        o.put("listen_only", voiceMode().equals("subtitle"));
+        o.put("reply_via", voiceMode().equals("subtitle") ? "subtitle"
+                : voiceMode().equals("silent") ? "none" : "voice");
+        return o;
+    }
+
+    private JSONObject subtitleControl(JSONObject req) throws Exception {
+        JSONObject o = new JSONObject();
+        boolean clear = req.optBoolean("clear", false);
+        String text = req.optString("text",
+                req.optString("message", req.optString("subtitle", "")));
+        if (clear || (req.has("text") && text.trim().isEmpty())) {
+            hideSubtitle();
+            o.put("ok", true); o.put("visible", false); o.put("cleared", true);
+            o.put("text", "");
+            return o;
+        }
+        if (text.trim().isEmpty()) {  // GET / state query
+            o.put("ok", true);
+            o.put("visible", subtitleView != null
+                    && (subtitleUntil == 0
+                        || subtitleUntil > System.currentTimeMillis()));
+            o.put("text", subtitleCurrentText);
+            o.put("until", subtitleUntil);
+            o.put("enabled", prefBool(this, "subtitle_bubble", true));
+            o.put("overlay_permission",
+                    android.provider.Settings.canDrawOverlays(this));
+            return o;
+        }
+        if (!prefBool(this, "subtitle_bubble", true)) {
+            o.put("ok", false);
+            o.put("error", "subtitle bubble is OFF"
+                    + " (turn on in Muse Reflex > Settings > General)");
+            return o;
+        }
+        if (!android.provider.Settings.canDrawOverlays(this)) {
+            o.put("ok", false);
+            o.put("error", "overlay permission not granted");
+            return o;
+        }
+        long dur;
+        if (req.has("duration_ms")) dur = req.optLong("duration_ms", 0);
+        else if (req.has("seconds"))
+            dur = Math.round(req.optDouble("seconds", 0) * 1000.0);
+        else dur = Math.max(5000L,
+                Math.min(20000L, 4000L + text.length() * 90L));
+        if (dur != 0) dur = Math.max(1000L, Math.min(60000L, dur));
+        showSubtitle(text.trim(), dur);
+        o.put("ok", true); o.put("visible", true);
+        o.put("text", text.trim()); o.put("duration_ms", dur);
+        o.put("until", subtitleUntil);
+        return o;
+    }
+
+    private void hideSubtitle() {
+        subtitleCurrentText = "";
+        subtitleUntil = 0;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            subtitleGen++;
+            if (subtitleView != null) {
+                try {
+                    android.view.WindowManager wm =
+                            (android.view.WindowManager)
+                                    getSystemService(WINDOW_SERVICE);
+                    wm.removeView(subtitleView);
+                } catch (Throwable ignored) {}
+                subtitleView = null;
+                subtitleTextView = null;
+            }
+        });
+    }
+
+    private void showSubtitle(final String text, final long durMs) {
+        subtitleCurrentText = text;
+        subtitleUntil = durMs == 0 ? 0 : System.currentTimeMillis() + durMs;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try {
+                android.view.WindowManager wm = (android.view.WindowManager)
+                        getSystemService(WINDOW_SERVICE);
+                float density = getResources().getDisplayMetrics().density;
+                int screenW = getResources().getDisplayMetrics().widthPixels;
+                final int gen = ++subtitleGen;
+                if (subtitleView != null && subtitleTextView != null) {
+                    // Replace in place: one pill, never duplicates.
+                    subtitleTextView.setMaxWidth((int) (screenW * 0.78f));
+                    subtitleTextView.setText(text);
+                    subtitleView.setAlpha(1f);
+                } else {
+                    android.widget.LinearLayout pill =
+                            new android.widget.LinearLayout(this);
+                    pill.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                    pill.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                    android.graphics.drawable.GradientDrawable bg =
+                            new android.graphics.drawable.GradientDrawable();
+                    bg.setColor(0xCC1C1F26);
+                    bg.setCornerRadius(999f);
+                    pill.setBackground(bg);
+                    pill.setClipToOutline(true);
+                    // Size match with the existing logo section: the
+                    // indicator pill is 28dp tall (20dp logo + 4dp
+                    // top/bottom padding). The subtitle lives in that
+                    // same section shape -- same height, logo at the
+                    // left, text extending to the right.
+                    pill.setPadding((int) (8 * density), (int) (4 * density),
+                            (int) (16 * density), (int) (4 * density));
+                    pill.setMinimumHeight((int) (28 * density));
+                    android.widget.ImageView logo =
+                            new android.widget.ImageView(this);
+                    int logoId = getResources().getIdentifier(
+                            "skydive_logo", "drawable", getPackageName());
+                    if (logoId != 0) logo.setImageResource(logoId);
+                    int logoSz = (int) (20 * density);
+                    android.widget.LinearLayout.LayoutParams logoLp =
+                            new android.widget.LinearLayout.LayoutParams(
+                                    logoSz, logoSz);
+                    logoLp.rightMargin = (int) (8 * density);
+                    logo.setLayoutParams(logoLp);
+                    pill.addView(logo);
+                    android.widget.TextView txt =
+                            new android.widget.TextView(this);
+                    txt.setText(text);
+                    txt.setTextSize(13);
+                    txt.setTextColor(0xFFFFFFFF);
+                    txt.setSingleLine(true);
+                    txt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    txt.setMaxWidth((int) (screenW * 0.78f));
+                    pill.addView(txt);
+                    pill.setClickable(true);
+                    pill.setOnClickListener(v -> showSubtitleReply());
+                    txt.setClickable(true);
+                    txt.setOnClickListener(v -> showSubtitleReply());
+                    if (logoStopEnabled()) {
+                        logo.setClickable(true);
+                        logo.setOnClickListener(v -> onLogoStopTap());
+                    }
+                    android.view.WindowManager.LayoutParams lp =
+                            new android.view.WindowManager.LayoutParams(
+                                    android.view.WindowManager.LayoutParams
+                                            .WRAP_CONTENT,
+                                    (int) (28 * density),
+                                    android.view.WindowManager.LayoutParams
+                                            .TYPE_APPLICATION_OVERLAY,
+                                    android.view.WindowManager.LayoutParams
+                                            .FLAG_NOT_FOCUSABLE,
+                                    android.graphics.PixelFormat.TRANSLUCENT);
+                    lp.gravity = android.view.Gravity.TOP
+                            | android.view.Gravity.CENTER_HORIZONTAL;
+                    // Same top section as the logo indicator (y=0,
+                    // same 28dp height): the subtitle extends that
+                    // section to the right instead of sitting below it
+                    // as a separate taller bubble.
+                    lp.y = 0;
+                    subtitleView = pill;
+                    subtitleTextView = txt;
+                    pill.setAlpha(0f);
+                    pill.setTranslationY(-24f * density);
+                    wm.addView(pill, lp);
+                    pill.animate().alpha(1f).translationY(0f)
+                            .setDuration(220).start();
+                }
+                if (durMs > 0) {
+                    final android.view.View shown = subtitleView;
+                    new android.os.Handler(android.os.Looper.getMainLooper())
+                            .postDelayed(() -> {
+                                if (gen != subtitleGen || shown == null) return;
+                                try {
+                                    shown.animate().alpha(0f)
+                                            .setDuration(220)
+                                            .withEndAction(() -> {
+                                                try { wm.removeView(shown); }
+                                                catch (Throwable ignored) {}
+                                                if (subtitleView == shown) {
+                                                    subtitleView = null;
+                                                    subtitleTextView = null;
+                                                    subtitleCurrentText = "";
+                                                    subtitleUntil = 0;
+                                                }
+                                            }).start();
+                                } catch (Throwable ignored) {}
+                            }, durMs);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+
+    // Subtitle-only mode: no listening required. Tapping the subtitle
+    // pill opens a reply box; Send queues the typed reply for Muse
+    // on the same /voice/next queue (source=subtitle_reply).
+    private android.view.View subtitleReplyView = null;
+    private void showSubtitleReply() {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try {
+                if (subtitleReplyView != null) return;
+                android.view.WindowManager wm = (android.view.WindowManager)
+                        getSystemService(WINDOW_SERVICE);
+                float density = getResources().getDisplayMetrics().density;
+                android.widget.LinearLayout box =
+                        new android.widget.LinearLayout(this);
+                box.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                box.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                android.graphics.drawable.GradientDrawable bg =
+                        new android.graphics.drawable.GradientDrawable();
+                bg.setColor(0xFFFFFFFF); bg.setCornerRadius(24f * density); bg.setStroke((int)(1*density), 0xFFF2A7C3);
+                box.setBackground(bg);
+                box.setPadding((int)(14*density),(int)(4*density),
+                        (int)(4*density),(int)(4*density));
+                android.widget.EditText input =
+                        new android.widget.EditText(this);
+                input.setHint("Message");
+                input.setTextColor(0xFF3A2E35); input.setTextSize(13);
+                input.setHintTextColor(0xFFB08A99);
+                input.setSingleLine(true);
+                input.setLayoutParams(new android.widget.LinearLayout
+                        .LayoutParams((int)(230*density),
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+                box.addView(input);
+                android.widget.Button send = new android.widget.Button(this);
+                send.setText("➤"); send.setTextSize(16); send.setTextColor(0xFFFFFFFF); android.graphics.drawable.GradientDrawable sb=new android.graphics.drawable.GradientDrawable(); sb.setShape(android.graphics.drawable.GradientDrawable.OVAL); sb.setColor(0xFFD65D8F); send.setBackground(sb); send.setLayoutParams(new android.widget.LinearLayout.LayoutParams((int)(36*density),(int)(36*density)));
+                box.addView(send);
+                android.widget.Button close = new android.widget.Button(this);
+                close.setText("✕"); close.setTextSize(12); close.setTextColor(0xFFB08A99);
+                box.addView(close);
+                android.view.WindowManager.LayoutParams lp =
+                        new android.view.WindowManager.LayoutParams(
+                            android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+                            android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+                            android.view.WindowManager.LayoutParams
+                                    .TYPE_APPLICATION_OVERLAY,
+                            0, android.graphics.PixelFormat.TRANSLUCENT);
+                lp.gravity = android.view.Gravity.TOP
+                        | android.view.Gravity.CENTER_HORIZONTAL;
+                lp.y = (int)(40*density);
+                subtitleReplyView = box;
+                wm.addView(box, lp);
+                input.requestFocus();
+                android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager)
+                    getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) imm.showSoftInput(input,
+                    android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                close.setOnClickListener(v -> {
+                    try { wm.removeView(box); } catch (Throwable ignored) {}
+                    subtitleReplyView = null;
+                });
+                send.setOnClickListener(v -> {
+                    String t = input.getText().toString().trim();
+                    try { wm.removeView(box); } catch (Throwable ignored) {}
+                    subtitleReplyView = null;
+                    if (!t.isEmpty()) {
+                        queueHeardText(t);
+                        sendReplyToMuseChat(t);
+                    }
+                });
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    // Reply goes into the Muse chat itself: open Muse, set the
+    // Message field text, tap Send. Retries while the app opens.
+    private void sendReplyToMuseChat(final String text) {
+        try {
+            android.content.Intent i = getPackageManager()
+                    .getLaunchIntentForPackage("com.facebook.aura");
+            if (i != null) {
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            }
+        } catch (Throwable ignored) {}
+        final android.os.Handler h =
+                new android.os.Handler(android.os.Looper.getMainLooper());
+        final int[] tries = {0};
+        final Runnable[] step = new Runnable[1];
+        step[0] = () -> {
+            tries[0]++;
+            boolean done = false;
+            try {
+                ReflexAccessibilityService a11y =
+                        ReflexAccessibilityService.instance;
+                if (a11y != null) {
+                    android.view.accessibility.AccessibilityNodeInfo root =
+                            a11y.getRootInActiveWindow();
+                    if (root != null) {
+                        java.util.List<android.view.accessibility
+                                .AccessibilityNodeInfo> nodes =
+                                new java.util.ArrayList<>();
+                        collectNodes(root, nodes);
+                        android.view.accessibility.AccessibilityNodeInfo field = null;
+                        android.view.accessibility.AccessibilityNodeInfo sendBtn = null;
+                        for (android.view.accessibility.AccessibilityNodeInfo n : nodes) {
+                            CharSequence cd = n.getContentDescription();
+                            CharSequence tx = n.getText();
+                            String label = (cd != null ? cd.toString() : "")
+                                    + " " + (tx != null ? tx.toString() : "");
+                            if (n.isEditable() && field == null) field = n;
+                            if (label.toLowerCase().contains("send")
+                                    && n.isClickable()) sendBtn = n;
+                        }
+                        if (field != null && tries[0] == 1) {
+                            android.os.Bundle b = new android.os.Bundle();
+                            b.putCharSequence(android.view.accessibility
+                                    .AccessibilityNodeInfo
+                                    .ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                            field.performAction(android.view.accessibility
+                                    .AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+                            if (sendBtn != null) {
+                                sendBtn.performAction(android.view.accessibility
+                                        .AccessibilityNodeInfo.ACTION_CLICK);
+                                done = true;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (done) { return; }
+            if (tries[0] < 12) h.postDelayed(step[0], 700);
+            else { }
+        };
+        h.postDelayed(step[0], 900);
+    }
+    private void collectNodes(
+            android.view.accessibility.AccessibilityNodeInfo n,
+            java.util.List<android.view.accessibility.AccessibilityNodeInfo> out) {
+        if (n == null || out.size() > 400) return;
+        out.add(n);
+        for (int i = 0; i < n.getChildCount(); i++)
+            collectNodes(n.getChild(i), out);
+    }
+
+    // ---------- Reflex Listen (on/off) ----------
+    // POST /listen {"enabled":true|false,"lang":"bn-IN+en-IN"} turns the
+    // microphone speech recognizer on/off. Bengali + English both: the
+    // recognizer runs bn-IN with en-IN/en-US as additional languages
+    // (lang "bn-IN" or "en-IN" alone also accepted). Heard speech is
+    // queued as text only (no raw audio stored/sent); Muse polls
+    // GET /voice/next?since=<id> and acks with POST /voice/ack {"id":N}.
+    // Subtitle is reply-only: heard/partial text is NEVER shown in the
+    // subtitle pill; only Muse's reply via POST /subtitle appears
+    // there. Toggle is visible in Settings > General.
+    private android.speech.SpeechRecognizer speechRecognizer = null;
+    private volatile String listenState = "off";
+    private volatile String listenLastError = "";
+    private volatile String voiceLastText = "";
+    private volatile long voiceLastAt = 0;
+    private int listenGen = 0;
+    private volatile String listenPartial = "";
+    private volatile long listenPartialAt = 0;
+    private final android.os.Handler listenWatchdogHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    // Song-interrupt guard: the recognition service requests
+    // AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE for every session, which
+    // pauses songs. So the mic stays always on through a local
+    // AudioRecord voice-activity detector (no audio focus, no beep,
+    // song uninterrupted in silence), and a recognizer session is
+    // started only when speech is actually detected.
+    private volatile boolean vadRunning = false;
+    private volatile int vadGen = 0;
+    private volatile double vadLevelDb = -90;
+    private volatile double vadPeakDb = -90;
+    private volatile double vadFloorDb = -62;
+    private volatile double vadThresholdDb = -48;
+    private volatile long vadCooldownUntil = 0;
+    private android.media.AudioRecord vadRecord = null;
+    private volatile String listenSessionLang = "";
+    private volatile String listenSupport = "";
+    private volatile boolean listenUseEnglishNext = false;
+    private volatile boolean listenDownloadTriggered = false;
+    private volatile boolean listenSessionActive = false;
+    private volatile boolean vadAecOn = false;
+    private volatile int listenSessionCount = 0;
+    private volatile int listenQueuedCount = 0;
+    private volatile int listenNoMatchCount = 0;
+    private volatile int listenErrorStreak = 0;
+    private volatile String listenRecognizerService = "";
+    // Diagnostics + mode: continuous recognizer when no music is
+    // playing (VAD threshold misses far-field voice entirely, so
+    // commands got no response); VAD guard only while music plays.
+    private volatile String listenMode = "vad";
+    private volatile float listenRmsMax = -90;
+    private volatile int listenBeginningCount = 0;
+    private volatile int listenPartialCount = 0;
+    private volatile long listenSessionStartedAt = 0;
+    private volatile long listenLastSessionMs = 0;
+    private volatile long musicLastActiveAt = 0;
+    private android.media.audiofx.AcousticEchoCanceler vadAec = null;
+
+    private boolean musicActiveRecently() {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager)
+                    getSystemService(android.content.Context.AUDIO_SERVICE);
+            if (am != null && am.isMusicActive()) {
+                musicLastActiveAt = System.currentTimeMillis();
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        // A song paused by recognizer focus reads as inactive; stay
+        // in VAD guard briefly so the loop does not keep pausing it.
+        return System.currentTimeMillis() - musicLastActiveAt < 20000;
+    }
+    // No-ring rule: mic always on while Listen is ON, with no
+    // recognizer "ting" at all. The Google TTS recognition service
+    // plays its beep (USAGE_NOTIFICATION_EVENT) at BOTH session start
+    // and session end/error; timed mute windows around start missed
+    // the end beep, so it rang every restart cycle. Fix: keep the
+    // beep streams muted CONTINUOUSLY for as long as Listen is ON,
+    // re-asserting the mute periodically in case anything unmutes
+    // them, and restore only the streams we muted when Listen turns
+    // off. STREAM_MUSIC is deliberately not muted, so songs/series
+    // keep playing; STREAM_ALARM/VOICE_CALL are left alone too.
+    private final java.util.Set<Integer> beepMutedStreams =
+            new java.util.HashSet<>();
+    private final android.os.Handler beepHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean beepReassertRunning = false;
+    private final Runnable beepReassertRunnable = new Runnable() {
+        public void run() {
+            if (!listenEnabled()) { beepReassertRunning = false; return; }
+            muteRecognizerBeep();
+            beepHandler.postDelayed(this, 5000);
+        }
+    };
+
+    private void muteRecognizerBeep() {
+        if (!listenEnabled()) return;
+        try {
+            android.media.AudioManager am = (android.media.AudioManager)
+                    getSystemService(AUDIO_SERVICE);
+            if (am == null) return;
+            int[] streams = {
+                android.media.AudioManager.STREAM_NOTIFICATION,
+                android.media.AudioManager.STREAM_SYSTEM,
+                android.media.AudioManager.STREAM_RING,
+                android.media.AudioManager.STREAM_DTMF,
+            };
+            for (int stream : streams) {
+                if (!am.isStreamMute(stream)) {
+                    am.adjustStreamVolume(stream,
+                            android.media.AudioManager.ADJUST_MUTE, 0);
+                    beepMutedStreams.add(stream);
+                }
+            }
+            if (!beepReassertRunning) {
+                beepReassertRunning = true;
+                beepHandler.postDelayed(beepReassertRunnable, 5000);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void unmuteRecognizerBeep() {
+        beepHandler.removeCallbacks(beepReassertRunnable);
+        beepReassertRunning = false;
+        try {
+            android.media.AudioManager am = (android.media.AudioManager)
+                    getSystemService(AUDIO_SERVICE);
+            if (am != null) {
+                for (int stream : new java.util.ArrayList<>(beepMutedStreams))
+                    am.adjustStreamVolume(stream,
+                            android.media.AudioManager.ADJUST_UNMUTE, 0);
+            }
+        } catch (Throwable ignored) {}
+        beepMutedStreams.clear();
+    }
+    private final java.util.List<JSONObject> voiceQueue =
+            java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    private final java.util.concurrent.atomic.AtomicLong voiceSeq =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    boolean listenEnabled() { return prefBool(this, "listen_enabled", false); }
+    String listenLang() {
+        String l = prefStr("listen_lang", "bn-IN+en-IN");
+        return (l.equals("bn-IN") || l.equals("en-IN")) ? l : "bn-IN+en-IN";
+    }
+    boolean micPermissionGranted() {
+        return checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private JSONObject listenStatusJson() throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("ok", true);
+        o.put("listen_enabled", listenEnabled());
+        o.put("listen_state", listenState);
+        o.put("listen_lang", listenLang());
+        o.put("languages", "Bengali (bn-IN) + English (en-IN)");
+        o.put("mic_permission", micPermissionGranted());
+        o.put("recognition_available",
+                android.speech.SpeechRecognizer.isRecognitionAvailable(this));
+        o.put("voice_queue_size", voiceQueue.size());
+        o.put("voice_last_text", voiceLastText);
+        o.put("voice_last_at", voiceLastAt);
+        if (!listenLastError.isEmpty()) o.put("last_error", listenLastError);
+        o.put("listen_partial", listenPartial);
+        o.put("listen_session_lang", listenSessionLang);
+        o.put("listen_recognizer", listenRecognizerService);
+        o.put("listen_error_streak", listenErrorStreak);
+        o.put("listen_beep_muted", !beepMutedStreams.isEmpty());
+        o.put("listen_mic_always_on", listenEnabled());
+        o.put("subtitle_reply_only", true);
+        o.put("listen_vad_mic", vadRunning);
+        o.put("listen_vad_db", Math.round(vadLevelDb));
+        o.put("listen_vad_peak_db", Math.round(vadPeakDb));
+        o.put("listen_vad_floor_db", Math.round(vadFloorDb));
+        o.put("listen_vad_threshold_db", Math.round(vadThresholdDb));
+        o.put("listen_vad_cooldown_ms", Math.max(0,
+                vadCooldownUntil - System.currentTimeMillis()));
+        o.put("listen_song_guard", true);
+        o.put("listen_vad_aec", vadAecOn);
+        o.put("listen_sessions", listenSessionCount);
+        o.put("listen_queued", listenQueuedCount);
+        o.put("listen_no_match", listenNoMatchCount);
+        o.put("listen_mode", listenMode);
+        o.put("listen_rms_max", Math.round(listenRmsMax));
+        o.put("listen_beginning", listenBeginningCount);
+        o.put("listen_partials", listenPartialCount);
+        o.put("listen_last_session_ms", listenLastSessionMs);
+        if (!listenSupport.isEmpty()) o.put("listen_support", listenSupport);
+        return o;
+    }
+
+    JSONObject listenControl(JSONObject req) throws Exception {
+        if (req.has("service")) {
+            String svc = req.optString("service", "default");
+            if (svc.equals("default") || svc.equals("aiai")
+                    || svc.equals("hatch") || svc.equals("google")) {
+                setPrefStr(this, "listen_service", svc);
+                // Force recognizer recreation with the new service.
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .post(() -> {
+                            listenGen++;
+                            listenSessionActive = false;
+                            if (speechRecognizer != null) {
+                                try { speechRecognizer.cancel(); }
+                                catch (Throwable ignored) {}
+                                try { speechRecognizer.destroy(); }
+                                catch (Throwable ignored) {}
+                                speechRecognizer = null;
+                            }
+                            if (listenEnabled()) startListen();
+                        });
+            }
+        }
+        if (req.has("lang")) {
+            String l = req.optString("lang", "");
+            if (l.equals("bn-IN") || l.equals("en-IN")
+                    || l.equals("bn-IN+en-IN") || l.equals("both"))
+                setPrefStr(this, "listen_lang",
+                        l.equals("both") ? "bn-IN+en-IN" : l);
+        }
+        if (req.has("enabled")) {
+            boolean on = req.optBoolean("enabled", false);
+            setPrefBool(this, "listen_enabled", on);
+            if (on) {
+                if (!micPermissionGranted()) {
+                    listenState = "permission_needed";
+                    JSONObject o = listenStatusJson();
+                    o.put("ok", false);
+                    o.put("error", "microphone permission not granted yet"
+                            + " (turn on Listen in Muse Reflex > Settings"
+                            + " > General and Allow microphone once)");
+                    return o;
+                }
+                // No subtitle here: subtitle is Muse's reply only.
+                muteRecognizerBeep();
+                startListen();
+            } else {
+                stopListenInternal();
+                listenState = "off";
+            }
+            updateForegroundType(cameraPanelOn);
+        }
+        return listenStatusJson();
+    }
+
+    private JSONObject voiceNext(Map<String, String> q) throws Exception {
+        long since = 0;
+        try { since = Long.parseLong(q.getOrDefault("since", "0")); }
+        catch (Exception ignored) {}
+        // Instant push, no queue wait: ?wait_ms=N holds the request
+        // until a command is queued, then returns it immediately.
+        long waitMs = 0;
+        try { waitMs = Long.parseLong(q.getOrDefault("wait_ms", "0")); }
+        catch (Exception ignored) {}
+        waitMs = Math.max(0, Math.min(25000, waitMs));
+        if (waitMs > 0) {
+            long deadline = System.currentTimeMillis() + waitMs;
+            synchronized (voiceQueue) {
+                while (true) {
+                    boolean has = false;
+                    for (JSONObject it : voiceQueue)
+                        if (it.optLong("id", 0) > since) { has = true; break; }
+                    long left = deadline - System.currentTimeMillis();
+                    if (has || left <= 0) break;
+                    try { voiceQueue.wait(left); }
+                    catch (InterruptedException e) { break; }
+                }
+            }
+        }
+        JSONArray items = new JSONArray();
+        long lastId = since;
+        synchronized (voiceQueue) {
+            for (JSONObject it : voiceQueue) {
+                if (it.optLong("id", 0) > since) {
+                    items.put(it);
+                    lastId = Math.max(lastId, it.optLong("id", 0));
+                }
+            }
+        }
+        JSONObject o = listenStatusJson();
+        o.put("items", items);
+        o.put("next_since", lastId);
+        return o;
+    }
+
+    private JSONObject voiceAck(JSONObject req) throws Exception {
+        long id = req.optLong("id", req.optLong("since", 0));
+        synchronized (voiceQueue) {
+            voiceQueue.removeIf(it -> it.optLong("id", 0) <= id);
+        }
+        JSONObject o = listenStatusJson();
+        o.put("acked_id", id);
+        return o;
+    }
+
+    private volatile String voiceLastAlts = "";
+
+
+    // Recognition fix: the recognizer returns up to 5 alternatives;
+    // blindly taking the first queues garble ("টক করে তোমার কাজ")
+    // when a later alternative is the real command. Score by
+    // confidence plus known command/app words and queue the best.
+    private static final String[] COMMAND_HINTS = {
+        "খোলো", "খুলো", "ওপেন", "open", "বন্ধ", "করো", "দাও", "বলো",
+        "চালাও", "ক্রোম", "chrome", "নোট", "ক্যামেরা", "গ্যালারি",
+        "সেটিংস", "ইউটিউব", "youtube", "ভলিউম", "volume", "ব্যাটারি",
+        "battery", "হ্যালো", "hello", "শুনছো", "গান", "ভিডিও",
+        "প্যানেল", "panel", "ক্যালেন্ডার", "calendar", "স্ক্রল",
+        "scroll", "হোম", "home", "ব্যাক", "back", "পজ", "pause",
+        "প্লে", "play", "দেখাও", "যাবো", "তারিখ", "কটা", "বাজে",
+        "টেলিগ্রাম", "ক্যানভা", "জেমিনি", "ফেসবুক", "হোয়াটসঅ্যাপ",
+        "স্পটিফাই", "মুভিবক্স", "অ্যানিভর্টেক্স", "ক্লক", "ফাইল"
+    };
+
+    private String bestHeardText(java.util.ArrayList<String> texts,
+                                 float[] conf) {
+        String best = null;
+        double bestScore = -1e9;
+        for (int i = 0; i < texts.size(); i++) {
+            String t = texts.get(i) == null ? "" : texts.get(i).trim();
+            if (t.isEmpty()) continue;
+            String low = t.toLowerCase();
+            double score = 0;
+            if (conf != null && i < conf.length && conf[i] > 0)
+                score += conf[i] * 4.0;
+            score -= i * 0.35; // recognizer order still counts
+            for (String h : COMMAND_HINTS)
+                if (low.contains(h)) score += 1.2;
+            int words = t.split("\\s+").length;
+            if (words >= 2 && words <= 14) score += 0.4;
+            if (score > bestScore) { bestScore = score; best = t; }
+        }
+        return best;
+    }
+
+    private void queueHeardText(String text) {
+        queueHeardText(text, null);
+    }
+
+    private void queueHeardText(String text,
+                                java.util.ArrayList<String> alts) {
+        text = text == null ? "" : text.trim();
+        if (text.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        if (text.equals(voiceLastText) && now - voiceLastAt < 4000) return;
+        try {
+            JSONObject it = new JSONObject();
+            it.put("id", voiceSeq.incrementAndGet());
+            it.put("text", text);
+            it.put("ts", now);
+            it.put("lang", listenSessionLang.isEmpty()
+                    ? listenLang() : listenSessionLang);
+            if (alts != null && alts.size() > 1) {
+                org.json.JSONArray ja = new org.json.JSONArray();
+                for (String a : alts) ja.put(a);
+                it.put("alts", ja);
+                voiceLastAlts = ja.toString();
+            }
+            synchronized (voiceQueue) {
+                voiceQueue.add(it);
+                while (voiceQueue.size() > 50) voiceQueue.remove(0);
+                voiceQueue.notifyAll(); // wake instant long-poll
+            }
+        } catch (Throwable ignored) {}
+        voiceLastText = text;
+        voiceLastAt = now;
+        listenQueuedCount++;
+        listenLastError = "";
+        listenPartial = "";
+        // Heard text is queued for Muse only; it is never shown in
+        // the subtitle. Subtitle shows Muse's reply only.
+    }
+
+    private android.content.Intent listenIntent(String sessionLang) {
+        android.content.Intent intent = new android.content.Intent(
+                android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(android.speech.RecognizerIntent
+                .EXTRA_LANGUAGE_MODEL,
+                android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,
+                sessionLang);
+        if (listenLang().equals("bn-IN+en-IN")) {
+            // EXTRA_ADDITIONAL_LANGUAGES expects ArrayList<String>;
+            // a String[] here made the default TTS recognition service
+            // die with ERROR_SERVER_DISCONNECTED (11) every session,
+            // so nothing was ever heard and the beep looped.
+            java.util.ArrayList<String> extraLangs =
+                    new java.util.ArrayList<>();
+            extraLangs.add(sessionLang.equals("bn-IN") ? "en-IN" : "bn-IN");
+            extraLangs.add("en-US");
+            intent.putStringArrayListExtra(
+                    "android.speech.extra.ADDITIONAL_LANGUAGES", extraLangs);
+            intent.putExtra(android.speech.RecognizerIntent
+                    .EXTRA_LANGUAGE_PREFERENCE, sessionLang);
+            java.util.ArrayList<String> detectLangs =
+                    new java.util.ArrayList<>();
+            detectLangs.add("bn-IN");
+            detectLangs.add("en-IN");
+            intent.putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION",
+                    true);
+            intent.putStringArrayListExtra(
+                    "android.speech.extra.LANGUAGE_DETECTION_ALLOWED_LANGUAGES",
+                    detectLangs);
+            intent.putExtra("android.speech.extra.ENABLE_LANGUAGE_SWITCH",
+                    "balanced");
+            intent.putStringArrayListExtra(
+                    "android.speech.extra.LANGUAGE_SWITCH_ALLOWED_LANGUAGES",
+                    detectLangs);
+        }
+        // Online recognition: the on-device (Soda) Bengali language pack
+        // is not installed on this tablet, which made every bn-IN session
+        // die with ERROR_SERVER_DISCONNECTED (11) / language-pack error 12
+        // in logcat and nothing was ever heard. Prefer online, and also
+        // trigger the pack download below so offline can work later.
+        intent.putExtra(android.speech.RecognizerIntent
+                .EXTRA_PREFER_OFFLINE, false);
+        intent.putExtra(android.speech.RecognizerIntent
+                .EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(android.speech.RecognizerIntent
+                .EXTRA_CALLING_PACKAGE, getPackageName());
+        intent.putExtra(android.speech.RecognizerIntent
+                .EXTRA_MAX_RESULTS, 5);
+        // Recognizer runs only after VAD hears speech (song guard),
+        // so keep the session short: command ends, audio focus is
+        // released, song resumes. A partial-stable watchdog queues
+        // the command after ~3.5s of no new words regardless.
+        // Silence windows: 700/500ms cut long commands mid-sentence
+        // and queued fragments ("krom" for "open Chrome"). Give the
+        // speaker a natural pause between words; the final result
+        // still lands ~1.4s after speech ends.
+        intent.putExtra(android.speech.RecognizerIntent
+                .EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1800);
+        intent.putExtra(android.speech.RecognizerIntent
+                .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900);
+        intent.putExtra(android.speech.RecognizerIntent
+                .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                600);
+        return intent;
+    }
+
+    private void triggerListenDownloads() {
+        // Disabled: triggerModelDownload/checkRecognitionSupport target
+        // the on-device service and disconnected live bn-IN sessions
+        // (error 11 loop). Online recognition needs no pack.
+        if (true) return;
+        if (listenDownloadTriggered) return;
+        listenDownloadTriggered = true;
+        if (android.os.Build.VERSION.SDK_INT < 33
+                || speechRecognizer == null) return;
+        try {
+            speechRecognizer.triggerModelDownload(listenIntent("bn-IN"));
+        } catch (Throwable ignored) {}
+        try {
+            speechRecognizer.checkRecognitionSupport(listenIntent("bn-IN"),
+                    Runnable::run,
+                    new android.speech.RecognitionSupportCallback() {
+                        public void onSupportResult(
+                                android.speech.RecognitionSupport support) {
+                            listenSupport = "installed="
+                                    + support.getInstalledOnDeviceLanguages()
+                                    + " supported="
+                                    + support.getSupportedOnDeviceLanguages()
+                                    + " pending="
+                                    + support.getPendingOnDeviceLanguages()
+                                    + " online="
+                                    + support.getOnlineLanguages();
+                        }
+                        public void onError(int error) {
+                            listenSupport = "support_error_" + error;
+                        }
+                    });
+        } catch (Throwable ignored) {}
+    }
+
+    // After a recognizer session ends, go back to the always-on VAD
+    // mic — never straight into another recognizer session, whose
+    // exclusive audio focus would interrupt a playing song again.
+    private void scheduleListenRestart(final int gen, long delayMs) {
+        new android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed(() -> {
+                    if (gen != listenGen || !listenEnabled()) return;
+                    // No music: continuous recognizer loop. The VAD
+                    // gate missed far-field voice below its threshold
+                    // (sessions 23, no_match 23, queued 0), so the
+                    // recognizer itself must hold the mic. Music
+                    // playing/recent: VAD guard so exclusive focus
+                    // does not pause the song in silence.
+                    if (musicActiveRecently()) startVadMic();
+                    else startRecognizerSession();
+                }, delayMs);
+    }
+
+    // If partial words stop changing for ~3.5s, the command is
+    // complete — queue it now (heard text is never shown in the
+    // subtitle), end the session so audio focus is released and a
+    // paused song can resume, and return to the VAD mic.
+    private void schedulePartialWatchdog(final int gen,
+                                         final String partial) {
+        listenWatchdogHandler.postDelayed(() -> {
+            if (gen != listenGen || !listenEnabled()) return;
+            if (!partial.equals(listenPartial) || partial.isEmpty())
+                return;
+            if (System.currentTimeMillis() - listenPartialAt < 800)
+                return;
+            listenGen++;
+            listenSessionActive = false;
+            queueHeardText(partial);
+            muteRecognizerBeep();
+            try {
+                if (speechRecognizer != null) speechRecognizer.cancel();
+            } catch (Throwable ignored) {}
+            scheduleListenRestart(listenGen, 200);
+        }, 1100);
+    }
+
+    // Entry point: mic always on via VAD; recognizer only on speech.
+    void startListen() {
+        if (!listenEnabled()) return;
+        if (!micPermissionGranted()) { listenState = "permission_needed"; return; }
+        muteRecognizerBeep();
+        if (listenSessionActive || vadRunning) return;
+        if (musicActiveRecently()) startVadMic();
+        else startRecognizerSession();
+    }
+
+    private void stopVadMic() {
+        vadRunning = false;
+        vadGen++;
+        if (vadAec != null) {
+            try { vadAec.release(); } catch (Throwable ignored) {}
+            vadAec = null; vadAecOn = false;
+        }
+        android.media.AudioRecord rec = vadRecord;
+        vadRecord = null;
+        if (rec != null) {
+            try { rec.stop(); } catch (Throwable ignored) {}
+            try { rec.release(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void startVadMic() {
+        if (!listenEnabled() || vadRunning || listenSessionActive) return;
+        if (!micPermissionGranted()) { listenState = "permission_needed"; return; }
+        muteRecognizerBeep();
+        vadRunning = true;
+        listenMode = "vad";
+        final int gen = ++vadGen;
+        listenState = "listening";
+        new Thread(() -> {
+            android.media.AudioRecord rec = null;
+            try {
+                int rate = 16000;
+                int minBuf = android.media.AudioRecord.getMinBufferSize(
+                        rate,
+                        android.media.AudioFormat.CHANNEL_IN_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT);
+                int bufSize = Math.max(minBuf * 2, 6400);
+                // VOICE_COMMUNICATION + noise suppression crushed
+                // far-field voice to about -48..-70 dBFS on this
+                // tablet, below the old -42 threshold, so commands
+                // never triggered the recognizer. VOICE_RECOGNITION
+                // is tuned for speech pickup; keep it first.
+                int[] sources = {
+                    android.media.MediaRecorder.AudioSource
+                            .VOICE_RECOGNITION,
+                    android.media.MediaRecorder.AudioSource.MIC,
+                    android.media.MediaRecorder.AudioSource
+                            .VOICE_COMMUNICATION,
+                };
+                for (int src : sources) {
+                    try {
+                        rec = new android.media.AudioRecord(src, rate,
+                                android.media.AudioFormat.CHANNEL_IN_MONO,
+                                android.media.AudioFormat.ENCODING_PCM_16BIT,
+                                bufSize);
+                        if (rec.getState()
+                                == android.media.AudioRecord.STATE_INITIALIZED)
+                            break;
+                        rec.release(); rec = null;
+                    } catch (Throwable ignored) { rec = null; }
+                }
+                if (rec == null) throw new IllegalStateException(
+                        "AudioRecord init failed");
+                vadRecord = rec;
+                // AEC only, no noise suppression: NS (with the old
+                // VOICE_COMMUNICATION source) crushed far-field voice
+                // to -48..-70 dBFS, but AEC alone subtracts the
+                // tablet's own song/video playback from the mic, so
+                // playback stops false-triggering the recognizer
+                // (which paused the song) while the user's voice
+                // still triggers it.
+                vadAecOn = false;
+                try {
+                    if (android.media.audiofx.AcousticEchoCanceler
+                            .isAvailable()) {
+                        android.media.audiofx.AcousticEchoCanceler aec =
+                            android.media.audiofx.AcousticEchoCanceler
+                                .create(rec.getAudioSessionId());
+                        if (aec != null) {
+                            aec.setEnabled(true);
+                            vadAec = aec;
+                            vadAecOn = aec.getEnabled();
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                rec.startRecording();
+                short[] frame = new short[480]; // 30ms at 16kHz
+                double floorDb = -62;
+                int loudFrames = 0;
+                while (vadRunning && gen == vadGen && listenEnabled()) {
+                    int n = rec.read(frame, 0, frame.length);
+                    if (n <= 0) {
+                        if (n == android.media.AudioRecord
+                                .ERROR_INVALID_OPERATION) break;
+                        continue;
+                    }
+                    double sum = 0;
+                    for (int i = 0; i < n; i++) sum += (double) frame[i]
+                            * frame[i];
+                    double rms = Math.sqrt(sum / n);
+                    double db = rms < 1 ? -90
+                            : 20 * Math.log10(rms / 32768.0);
+                    vadLevelDb = db;
+                    // Peak-hold with slow decay, for diagnosis.
+                    vadPeakDb = Math.max(db, vadPeakDb - 0.02);
+                    // Adaptive noise floor: falls fast, rises slowly,
+                    // so steady song level becomes the floor and only
+                    // voice above it triggers.
+                    if (db < floorDb) floorDb = 0.95 * floorDb + 0.05 * db;
+                    else floorDb += 0.005 * (db - floorDb);
+                    vadFloorDb = floorDb;
+                    // Song playing: beats exceed the normal threshold
+                    // and false-trigger the recognizer, whose exclusive
+                    // audio focus pauses the song. While music is
+                    // active require much louder, sustained voice.
+                    boolean music = false;
+                    try {
+                        android.media.AudioManager am =
+                            (android.media.AudioManager) getSystemService(
+                                    android.content.Context.AUDIO_SERVICE);
+                        music = am != null && am.isMusicActive();
+                        if (music) musicLastActiveAt =
+                                System.currentTimeMillis();
+                    } catch (Throwable ignored) {}
+                    // Measured far-field voice peaks about -48 dBFS
+                    // on this tablet; the old -42 threshold never
+                    // triggered. -48 with floor+10 still rejects
+                    // steady ambient. Music keeps a much higher bar
+                    // so song beats do not pause the song.
+                    // With AEC removing tablet playback, music no
+                    // longer needs the -30 bar that made voice over
+                    // a song unheard; -34/floor+14 with 6 frames.
+                    // Non-music triggers in 2 frames (60ms) so the
+                    // recognizer starts before the first word ends.
+                    double threshold = music
+                            ? Math.max(-36, floorDb + 12)
+                            : Math.max(-52, floorDb + 8);
+                    vadThresholdDb = threshold;
+                    int needFrames = music ? 6 : 3;
+                    if (db > threshold
+                            && System.currentTimeMillis()
+                                    > vadCooldownUntil) {
+                        if (++loudFrames >= needFrames) {
+                            // Speech: hand the mic to the recognizer.
+                            vadRunning = false;
+                            if (vadAec != null) {
+                                try { vadAec.release(); }
+                                catch (Throwable ignored) {}
+                                vadAec = null; vadAecOn = false;
+                            }
+                            try { rec.stop(); } catch (Throwable ignored) {}
+                            try { rec.release(); }
+                            catch (Throwable ignored) {}
+                            if (vadRecord == rec) vadRecord = null;
+                            new android.os.Handler(
+                                    android.os.Looper.getMainLooper())
+                                    .post(this::startRecognizerSession);
+                            return;
+                        }
+                    } else {
+                        loudFrames = 0;
+                    }
+                }
+            } catch (Throwable t) {
+                listenLastError = "vad: " + t;
+                if (listenEnabled() && gen == vadGen) {
+                    listenState = "restarting";
+                    new android.os.Handler(android.os.Looper.getMainLooper())
+                            .postDelayed(() -> {
+                                if (listenEnabled() && !vadRunning
+                                        && !listenSessionActive)
+                                    startVadMic();
+                            }, 1500);
+                }
+            } finally {
+                if (gen == vadGen) vadRunning = false;
+                if (rec != null && vadRecord == rec) {
+                    vadRecord = null;
+                    try { rec.release(); } catch (Throwable ignored) {}
+                }
+            }
+        }, "reflex-vad-mic").start();
+    }
+
+    private void startRecognizerSession() {
+        if (!listenEnabled()) return;
+        if (!micPermissionGranted()) { listenState = "permission_needed"; return; }
+        stopVadMic();
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try {
+                if (!listenEnabled()) return;
+                if (speechRecognizer != null && listenSessionActive) {
+                    // Reuse one recognizer across sessions; destroying and
+                    // recreating it every restart caused server-disconnect
+                    // loops on this device. Cancelling an already-ended
+                    // session also fed the error/restart loop.
+                    try { speechRecognizer.cancel(); } catch (Throwable ignored) {}
+                    listenSessionActive = false;
+                }
+                if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
+                    listenState = "unavailable";
+                    listenLastError = "no speech recognition service on device";
+                    return;
+                }
+                final int gen = ++listenGen;
+                if (speechRecognizer == null) {
+                    // Default service on this tablet is the Google TTS
+                    // recognition service. The Google app legacy service
+                    // is NOT a valid RecognitionService on this Android
+                    // (logcat: "serviceComponent is not
+                    // RecognitionService", error 10 loop) - do not use
+                    // it. Service is switchable via POST /listen
+                    // {"service":"default|aiai|hatch"} for testing
+                    // without a reinstall; default is the system one.
+                    String svc = prefStr("listen_service", "default");
+                    android.content.ComponentName comp = null;
+                    if (svc.equals("aiai"))
+                        comp = new android.content.ComponentName(
+                            "com.google.android.as",
+                            "com.google.android.apps.miphone.aiai.app"
+                                    + ".AiAiSpeechRecognitionService");
+                    else if (svc.equals("hatch"))
+                        comp = new android.content.ComponentName(
+                            "com.facebook.aura",
+                            "com.facebook.aura.assist.HatchRecognitionService");
+                    else if (svc.equals("google"))
+                        comp = new android.content.ComponentName(
+                            "com.google.android.googlequicksearchbox",
+                            "com.google.android.voicesearch.serviceapi"
+                                    + ".GoogleRecognitionService");
+                    try {
+                        if (comp != null) {
+                            speechRecognizer = android.speech.SpeechRecognizer
+                                    .createSpeechRecognizer(this, comp);
+                            listenRecognizerService =
+                                    comp.flattenToShortString();
+                        } else {
+                            speechRecognizer = android.speech.SpeechRecognizer
+                                    .createSpeechRecognizer(this);
+                            listenRecognizerService = "default";
+                        }
+                    } catch (Throwable t) {
+                        speechRecognizer = android.speech.SpeechRecognizer
+                                .createSpeechRecognizer(this);
+                        listenRecognizerService = "default";
+                    }
+                }
+                triggerListenDownloads();
+                speechRecognizer.setRecognitionListener(
+                        new android.speech.RecognitionListener() {
+                    public void onReadyForSpeech(android.os.Bundle p) {
+                        if (gen != listenGen) return;
+                        listenState = "listening";
+                        // Beep streams stay muted while Listen is ON
+                        // (no ring at start or end of session).
+                        muteRecognizerBeep();
+                    }
+                    public void onBeginningOfSpeech() {
+                        if (gen != listenGen) return;
+                        listenState = "hearing";
+                        listenErrorStreak = 0;
+                        listenBeginningCount++;
+                    }
+                    public void onRmsChanged(float rms) {
+                        if (rms > listenRmsMax) listenRmsMax = rms;
+                    }
+                    public void onBufferReceived(byte[] b) {}
+                    public void onEndOfSpeech() {
+                        if (gen != listenGen) return;
+                        listenState = "processing";
+                        // End-of-speech beep: streams already muted
+                        // continuously while Listen is ON.
+                        muteRecognizerBeep();
+                    }
+                    public void onPartialResults(android.os.Bundle p) {
+                        if (gen != listenGen) return;
+                        listenErrorStreak = 0;
+                        try {
+                            java.util.ArrayList<String> texts = p
+                                    .getStringArrayList(android.speech
+                                            .SpeechRecognizer
+                                            .RESULTS_RECOGNITION);
+                            if (texts != null && !texts.isEmpty()) {
+                                String t = texts.get(0).trim();
+                                if (!t.isEmpty()
+                                        && !t.equals(listenPartial)) {
+                                    listenPartial = t;
+                                    listenPartialCount++;
+                                    listenPartialAt =
+                                            System.currentTimeMillis();
+                                    listenState = "hearing";
+                                    // Heard text never goes to the
+                                    // subtitle (reply only); watchdog
+                                    // queues it when words settle.
+                                    schedulePartialWatchdog(gen, t);
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    public void onEvent(int t, android.os.Bundle p) {}
+                    public void onResults(android.os.Bundle results) {
+                        if (gen != listenGen) return;
+                        muteRecognizerBeep();
+                        listenSessionActive = false;
+                        listenLastSessionMs = System.currentTimeMillis()
+                                - listenSessionStartedAt;
+                        listenErrorStreak = 0;
+                        try {
+                            java.util.ArrayList<String> texts = results
+                                    .getStringArrayList(android.speech
+                                            .SpeechRecognizer.RESULTS_RECOGNITION);
+                            // Recognizer often returns empty final
+                            // even though partials heard clearly;
+                            // queue the partial, don't lose command.
+                            float[] conf = results.getFloatArray(
+                                    android.speech.SpeechRecognizer
+                                            .CONFIDENCE_SCORES);
+                            String best = (texts == null) ? null
+                                    : bestHeardText(texts, conf);
+                            if (best != null && !best.isEmpty())
+                                queueHeardText(best, texts);
+                            else if (!listenPartial.isEmpty()
+                                    && System.currentTimeMillis()
+                                            - listenPartialAt < 20000)
+                                queueHeardText(listenPartial);
+                        } catch (Throwable ignored) {}
+                        listenPartial = "";
+                        listenState = "listening";
+                        scheduleListenRestart(gen, 200);
+                    }
+                    public void onError(int error) {
+                        if (gen != listenGen) return;
+                        muteRecognizerBeep();
+                        listenSessionActive = false;
+                        listenLastSessionMs = System.currentTimeMillis()
+                                - listenSessionStartedAt;
+                        String name;
+                        long delay;
+                        switch (error) {
+                            case android.speech.SpeechRecognizer.ERROR_NO_MATCH:
+                                name = "no_match"; delay = 200;
+                                listenNoMatchCount++; break;
+                            case android.speech.SpeechRecognizer
+                                    .ERROR_SPEECH_TIMEOUT:
+                                name = "speech_timeout"; delay = 200; break;
+                            case android.speech.SpeechRecognizer
+                                    .ERROR_RECOGNIZER_BUSY:
+                                name = "busy"; delay = 1200; break;
+                            case android.speech.SpeechRecognizer
+                                    .ERROR_INSUFFICIENT_PERMISSIONS:
+                                name = "permission_needed"; delay = 0; break;
+                            case android.speech.SpeechRecognizer.ERROR_NETWORK:
+                            case android.speech.SpeechRecognizer
+                                    .ERROR_NETWORK_TIMEOUT:
+                                name = "network"; delay = 3000; break;
+                            case android.speech.SpeechRecognizer.ERROR_AUDIO:
+                                name = "audio"; delay = 2000; break;
+                            case android.speech.SpeechRecognizer
+                                    .ERROR_SERVER_DISCONNECTED:
+                                name = "server_disconnected";
+                                delay = 1200; break;
+                            case android.speech.SpeechRecognizer
+                                    .ERROR_LANGUAGE_NOT_SUPPORTED:
+                                name = "language_not_supported";
+                                delay = 1200; break;
+                            case android.speech.SpeechRecognizer
+                                    .ERROR_LANGUAGE_UNAVAILABLE:
+                                name = "language_unavailable";
+                                delay = 1200; break;
+                            default:
+                                name = "error_" + error; delay = 1500; break;
+                        }
+                        // If words were heard but the session died before
+                        // a final result, queue the partial instead of
+                        // losing the command.
+                        boolean hadPartial = !listenPartial.isEmpty()
+                                && System.currentTimeMillis()
+                                        - listenPartialAt < 6000;
+                        if (hadPartial) queueHeardText(listenPartial);
+                        listenPartial = "";
+                        // False trigger (e.g. song) with nothing heard:
+                        // brief cool down before VAD can trigger again.
+                        // The old 20s cooldown made the mic deaf: a
+                        // command spoken right after a missed one got
+                        // no response at all. Music gets a longer
+                        // cooldown so a song is not paused repeatedly;
+                        // plain silence only 3s.
+                        if (!hadPartial && (error == android.speech
+                                        .SpeechRecognizer.ERROR_NO_MATCH
+                                || error == android.speech.SpeechRecognizer
+                                        .ERROR_SPEECH_TIMEOUT)) {
+                            boolean musicNow = false;
+                            try {
+                                android.media.AudioManager am2 =
+                                    (android.media.AudioManager)
+                                        getSystemService(android.content
+                                                .Context.AUDIO_SERVICE);
+                                musicNow = am2 != null
+                                        && am2.isMusicActive();
+                            } catch (Throwable ignored) {}
+                            // Short cooldown only: the old 3s/8s
+                            // windows left the mic deaf for much of
+                            // the time in a loud room (measured
+                            // cooldown active in most samples), so
+                            // real commands got no response.
+                            vadCooldownUntil = System.currentTimeMillis()
+                                    + (musicNow ? 3000 : 600);
+                        }
+                        // Bengali session failing (missing pack / server
+                        // disconnect): run the next session in English so
+                        // English commands still land, then try Bengali
+                        // again. Only when both languages are enabled.
+                        if ((error == android.speech.SpeechRecognizer
+                                        .ERROR_SERVER_DISCONNECTED
+                                || error == android.speech.SpeechRecognizer
+                                        .ERROR_LANGUAGE_NOT_SUPPORTED
+                                || error == android.speech.SpeechRecognizer
+                                        .ERROR_LANGUAGE_UNAVAILABLE)
+                                && listenLang().equals("bn-IN+en-IN")
+                                && listenSessionLang.equals("bn-IN")) {
+                            listenUseEnglishNext = true;
+                            listenDownloadTriggered = false;
+                        }
+                        listenLastError = name;
+                        if (delay == 0) { listenState = name; return; }
+                        // Mild backoff on repeated errors; beep streams
+                        // stay muted, so restarts make no ring, and the
+                        // mic gap stays short (mic always on).
+                        if (error == android.speech.SpeechRecognizer
+                                        .ERROR_NO_MATCH
+                                || error == android.speech.SpeechRecognizer
+                                        .ERROR_SPEECH_TIMEOUT) {
+                            // Silence is normal in the continuous
+                            // loop; backoff here left the mic deaf
+                            // for seconds after every quiet session.
+                            listenErrorStreak = 0;
+                            delay = 150;
+                        } else {
+                            listenErrorStreak++;
+                            if (listenErrorStreak > 2)
+                                delay = Math.min(
+                                        delay * listenErrorStreak, 2500);
+                        }
+                        listenState = "restarting";
+                        scheduleListenRestart(gen, delay);
+                    }
+                });
+                String lang = listenLang();
+                String sessionLang = lang.equals("en-IN") ? "en-IN"
+                        : (listenUseEnglishNext ? "en-IN" : "bn-IN");
+                listenUseEnglishNext = false;
+                listenSessionLang = sessionLang;
+                android.content.Intent intent = listenIntent(sessionLang);
+                listenState = "starting";
+                listenMode = musicActiveRecently() ? "vad" : "continuous";
+                listenRmsMax = -90;
+                listenSessionStartedAt = System.currentTimeMillis();
+                muteRecognizerBeep();
+                listenSessionActive = true;
+                listenSessionCount++;
+                speechRecognizer.startListening(intent);
+                // Stuck-session guard: a session that produces no
+                // partial/result/error for 20s (ambient lock-up)
+                // would leave the mic deaf; cancel back to VAD.
+                final int guardGen = gen;
+                listenWatchdogHandler.postDelayed(() -> {
+                    if (guardGen == listenGen && listenEnabled()
+                            && listenSessionActive
+                            && listenPartial.isEmpty()) {
+                        listenGen++;
+                        listenSessionActive = false;
+                        listenLastError = "session_stuck_restart";
+                        try {
+                            if (speechRecognizer != null)
+                                speechRecognizer.cancel();
+                        } catch (Throwable ignored) {}
+                        scheduleListenRestart(listenGen, 300);
+                    }
+                }, 20000);
+            } catch (Throwable t) {
+                listenSessionActive = false;
+                // Keep beep streams muted and retry: mic always on
+                // while Listen is ON, no ring on restart.
+                muteRecognizerBeep();
+                listenState = "error";
+                listenLastError = String.valueOf(t);
+                scheduleListenRestart(listenGen, 1500);
+            }
+        });
+    }
+
+    private void stopListenInternal() {
+        listenGen++;
+        listenSessionActive = false;
+        listenErrorStreak = 0;
+        stopVadMic();
+        unmuteRecognizerBeep();
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try {
+                if (speechRecognizer != null) {
+                    try { speechRecognizer.cancel(); } catch (Throwable ignored) {}
+                    try { speechRecognizer.destroy(); } catch (Throwable ignored) {}
+                    speechRecognizer = null;
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
 
     private android.view.View panelView = null;
     private android.widget.TextView panelText = null;
@@ -959,6 +2920,82 @@ public class ServerService extends Service {
     private volatile org.json.JSONObject browserTextLast = null;
     private volatile java.util.concurrent.CountDownLatch browserTextLatch = null;
     private volatile long browserTextReadyAt = 0;
+
+    // ---- Ad blocking (Brave-Shields style): Gecko content blocking +
+    // built-in WebExtension cancelling ad/tracker requests before load,
+    // cosmetic hiding, YouTube ad-endpoint blocking. Toggle: pref
+    // "ad_blocking" (default ON), shown in Browser page of the app. ----
+    private volatile org.mozilla.geckoview.WebExtension.Port adBlockPort = null;
+    void installAdBlockExtension(){
+        try{
+            browserRuntime.getWebExtensionController()
+                .ensureBuiltIn("resource://android/assets/adblock/", "reflex-adblock@muse")
+                .accept(ext -> {
+                    ext.setMessageDelegate(new org.mozilla.geckoview.WebExtension.MessageDelegate(){
+                        public void onConnect(org.mozilla.geckoview.WebExtension.Port port){
+                            adBlockPort = port;
+                            port.setDelegate(new org.mozilla.geckoview.WebExtension.PortDelegate(){
+                                public void onPortMessage(Object message,
+                                        org.mozilla.geckoview.WebExtension.Port pp){
+                                    try{
+                                        org.json.JSONObject o = message instanceof org.json.JSONObject
+                                            ? (org.json.JSONObject) message
+                                            : new org.json.JSONObject(String.valueOf(message));
+                                        if("adblock_query".equals(o.optString("type")))
+                                            sendAdBlockState();
+                                    }catch(Throwable ignored){}
+                                }
+                                public void onDisconnect(org.mozilla.geckoview.WebExtension.Port pp){
+                                    if(adBlockPort==pp) adBlockPort = null;
+                                }
+                            });
+                            sendAdBlockState();
+                        }
+                    }, "reflex");
+                    android.util.Log.i("ReflexAdBlock","extension installed");
+                }, e -> android.util.Log.e("ReflexAdBlock","install failed", e));
+        }catch(Throwable t){ android.util.Log.e("ReflexAdBlock","install",t); }
+    }
+    void sendAdBlockState(){
+        try{
+            if(adBlockPort!=null){
+                org.json.JSONObject o=new org.json.JSONObject();
+                o.put("type","adblock_state"); o.put("on",adBlocking());
+                adBlockPort.postMessage(o);
+            }
+        }catch(Throwable ignored){}
+    }
+    void applyAdBlocking(){
+        try{
+            if(browserRuntime!=null){
+                org.mozilla.geckoview.ContentBlocking.Settings cb =
+                    browserRuntime.getSettings().getContentBlocking();
+                if(adBlocking()){
+                    cb.setAntiTracking(
+                        org.mozilla.geckoview.ContentBlocking.AntiTracking.AD
+                        | org.mozilla.geckoview.ContentBlocking.AntiTracking.ANALYTIC
+                        | org.mozilla.geckoview.ContentBlocking.AntiTracking.SOCIAL
+                        | org.mozilla.geckoview.ContentBlocking.AntiTracking.CRYPTOMINING
+                        | org.mozilla.geckoview.ContentBlocking.AntiTracking.FINGERPRINTING
+                        | org.mozilla.geckoview.ContentBlocking.AntiTracking.EMAIL);
+                    cb.setEnhancedTrackingProtectionLevel(
+                        org.mozilla.geckoview.ContentBlocking.EtpLevel.STRICT);
+                } else {
+                    cb.setAntiTracking(
+                        org.mozilla.geckoview.ContentBlocking.AntiTracking.NONE);
+                    cb.setEnhancedTrackingProtectionLevel(
+                        org.mozilla.geckoview.ContentBlocking.EtpLevel.NONE);
+                }
+            }
+        }catch(Throwable t){ android.util.Log.e("ReflexAdBlock","apply",t); }
+        sendAdBlockState();
+    }
+    /** Called from the app toggle: persist + apply live to all panels. */
+    void setAdBlocking(boolean on){
+        setPrefBool(this,"ad_blocking",on);
+        ensureBrowserRuntime();
+        applyAdBlocking();
+    }
     void installBrowserTextExtension(){
         android.util.Log.i("ReflexBrowserText","installing");
         try{
@@ -980,8 +3017,6 @@ public class ServerService extends Service {
                                             android.util.Log.i("ReflexBrowserText","ready "+o.optString("url"));
                                         } else if("page_text".equals(o.optString("type"))){
                                             browserTextLast = o;
-                                            java.util.concurrent.CountDownLatch l = browserTextLatch;
-                                            if(l!=null) l.countDown();
                                         }
                                     }catch(Throwable t){ android.util.Log.e("ReflexBrowserText","msg",t); }
                                 }
@@ -996,61 +3031,94 @@ public class ServerService extends Service {
                 }, e -> android.util.Log.e("ReflexBrowserText","install failed", e));
         }catch(Throwable t){ android.util.Log.e("ReflexBrowserText","install",t); }
     }
-    private final StringBuilder browserTextBuf = new StringBuilder();
-    void handleBrowserTextChunk(String t){
+    // Per-panel page-text buffers (left|middle|browser), RTX title chunks.
+    private final java.util.Map<String,StringBuilder> panelTextBufs =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String,JSONObject> panelTextLast =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String,java.util.concurrent.CountDownLatch> panelTextLatches =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String,String> panelLastUrl =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String,String> panelLastTitle =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    void handlePanelTextChunk(String panel, String t){
         try{
             int c1=t.indexOf(':'); if(c1<0) return;
             String head=t.substring(3,c1); String data=t.substring(c1+1);
-            synchronized(browserTextBuf){
+            StringBuilder buf=panelTextBufs.computeIfAbsent(panel,k->new StringBuilder());
+            synchronized(buf){
                 if(head.equals("END")){
-                    String payload=browserTextBuf.toString();
-                    browserTextBuf.setLength(0);
+                    String payload=buf.toString(); buf.setLength(0);
                     JSONObject o=new JSONObject();
-                    int nl=payload.indexOf('\n');
-                    String wordsPart=nl>=0?payload.substring(0,nl):"";
-                    o.put("type","page_text");
-                    o.put("url",browserLastUrl);
-                    o.put("title",browserLastTitle);
+                    String[] parts=payload.split("\n",3);
+                    String meta=parts.length>0?parts[0]:"";
+                    String wordsPart=parts.length>1?parts[1]:"";
+                    String textPart=parts.length>2?parts[2]:"";
+                    String[] m=meta.split("\t",-1);
+                    o.put("type","page_text"); o.put("panel",panel);
+                    o.put("active_index", m.length>0&&!m[0].isEmpty()?Integer.parseInt(m[0]):-1);
+                    o.put("typed_count", m.length>1&&!m[1].isEmpty()?Integer.parseInt(m[1]):-1);
+                    o.put("url", m.length>2?m[2]:panelLastUrl.getOrDefault(panel,""));
+                    o.put("title", m.length>3?m[3]:panelLastTitle.getOrDefault(panel,""));
                     org.json.JSONArray wa=new org.json.JSONArray();
                     for(String w: wordsPart.split(" ")) if(!w.isEmpty()) wa.put(w);
-                    o.put("words",wa);
-                    o.put("text",nl>=0?payload.substring(nl+1):payload);
-                    browserTextLast=o;
-                    java.util.concurrent.CountDownLatch l=browserTextLatch;
+                    o.put("words",wa); o.put("word_count",wa.length());
+                    o.put("text",textPart);
+                    panelTextLast.put(panel,o);
+                    java.util.concurrent.CountDownLatch l=panelTextLatches.get(panel);
                     if(l!=null) l.countDown();
                 } else {
-                    browserTextBuf.append(java.net.URLDecoder.decode(data,"UTF-8"));
+                    buf.append(java.net.URLDecoder.decode(data,"UTF-8"));
                 }
             }
-        }catch(Throwable e){ android.util.Log.e("ReflexBrowserText","chunk",e); }
+        }catch(Throwable e){ android.util.Log.e("ReflexPanelText","chunk",e); }
+    }
+    void handleBrowserTextChunk(String t){ handlePanelTextChunk("browser",t); }
+    JSONObject panelPageText(JSONObject req) throws Exception {
+        String panel=req==null?"browser":req.optString("panel","browser");
+        int pidx=panelAgentIndex(panel);
+        if(pidx<0){ pidx=1; panel="browser"; }
+        panel=PANEL_AGENT_NAMES[pidx];
+        final org.mozilla.geckoview.GeckoSession sess =
+            panelSessionFor(pidx);
+        JSONObject o=new JSONObject();
+        if(sess==null){ o.put("ok",false); o.put("error","panel not open: "+panel); return o; }
+        long t0=System.currentTimeMillis();
+        panelTextLast.remove(panel);
+        StringBuilder buf=panelTextBufs.computeIfAbsent(panel,k->new StringBuilder());
+        synchronized(buf){ buf.setLength(0); }
+        java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
+        panelTextLatches.put(panel,latch);
+        String sel=req==null?"":req.optString("selector","");
+        String js="javascript:(function(){try{"
+          +"var els=[].slice.call(document.querySelectorAll('#words .word,.word'));"
+          +"var ws=els.map(function(e){return e.textContent.trim()}).filter(Boolean).join(' ');"
+          +"var ai=els.findIndex(function(e){return e.classList.contains('active')});"
+          +"var tc=els.filter(function(e){return e.classList.contains('typed')||e.classList.contains('correct')||e.classList.contains('error')}).length;"
+          +"if(ai>=0)tc=Math.max(tc,ai);"
+          +"var sel="+JSONObject.quote(sel)+";"
+          +"var st=sel?[].slice.call(document.querySelectorAll(sel)).map(function(e){return (e.innerText||e.textContent||'').trim()}).filter(Boolean).join(' | '):'';"
+          +"var code='';try{if(window.monaco&&monaco.editor&&monaco.editor.getModels().length)code=monaco.editor.getModels()[0].getValue();}catch(e){}"
+          +"var meta=ai+'\\t'+tc+'\\t'+location.href.replace(/[\\t\\n]/g,' ')+'\\t'+document.title.replace(/[\\t\\n]/g,' ');"
+          +"var payload=meta+'\\n'+ws+'\\n'+(code?code+'\\n':'')+(st?st+'\\n':'')+(document.body?document.body.innerText.slice(0,40000):'');"
+          +"var i=0;function step(){if(i>=payload.length){document.title='RTXEND:';return;}"
+          +"var chunk=payload.slice(i,i+1200);i+=1200;"
+          +"document.title='RTX'+i+':'+encodeURIComponent(chunk);setTimeout(step,20);}"
+          +"step();}catch(e){document.title='RTXEND:';}})()";
+        final String uri=js;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try{ sess.loadUri(uri); }catch(Throwable t){ android.util.Log.e("ReflexPanelText","js",t); }
+        });
+        boolean got=latch.await(10,java.util.concurrent.TimeUnit.SECONDS);
+        JSONObject last=panelTextLast.get(panel);
+        if(!got||last==null){ o.put("ok",false); o.put("error","panel text timeout: "+panel); return o; }
+        last.put("ok",true); last.put("elapsed_ms",System.currentTimeMillis()-t0);
+        return last;
     }
     JSONObject browserPageText(JSONObject req) throws Exception {
-        JSONObject o = new JSONObject();
-        if(browserSession==null){ o.put("ok",false); o.put("error","browser panel not open"); return o; }
-        long t0 = System.currentTimeMillis();
-        browserTextLast = null;
-        synchronized(browserTextBuf){ browserTextBuf.setLength(0); }
-        browserTextLatch = new java.util.concurrent.CountDownLatch(1);
-        String sel = req==null?"":req.optString("selector","");
-        String js = "javascript:(function(){try{"
-          + "var ws=[].slice.call(document.querySelectorAll('#words .word,.word')).map(function(e){return e.textContent.trim()}).filter(Boolean).join(' ');"
-          + "var sel=" + JSONObject.quote(sel) + ";"
-          + "var st=sel?[].slice.call(document.querySelectorAll(sel)).map(function(e){return (e.innerText||e.textContent||'').trim()}).filter(Boolean).join(' | '):'';"
-          + "var payload=ws+'\\n'+(st?st+'\\n':'')+(document.body?document.body.innerText.slice(0,40000):'');"
-          + "var i=0;function step(){if(i>=payload.length){document.title='RTXEND:';return;}"
-          + "var chunk=payload.slice(i,i+1200);i+=1200;"
-          + "document.title='RTX'+i+':'+encodeURIComponent(chunk);setTimeout(step,30);}"
-          + "step();}catch(e){document.title='RTXEND:';}})()";
-        final String uri = js;
-        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-            try{ browserSession.loadUri(uri); }catch(Throwable t){ android.util.Log.e("ReflexBrowserText","js",t); }
-        });
-        boolean got = browserTextLatch.await(8, java.util.concurrent.TimeUnit.SECONDS);
-        if(!got || browserTextLast==null){ o.put("ok",false); o.put("error","page text timeout"); return o; }
-        o = browserTextLast;
-        o.put("ok", true);
-        o.put("elapsed_ms", System.currentTimeMillis()-t0);
-        return o;
+        JSONObject r=req==null?new JSONObject():req; r.put("panel","browser");
+        return panelPageText(r);
     }
     private android.widget.TextView browserUrlBar = null;
     private android.view.WindowManager.LayoutParams browserLp = null;
@@ -1060,6 +3128,22 @@ public class ServerService extends Service {
     private volatile boolean browserWasPlaying = false;
     private volatile long browserGuardUntil = 0;
     private int browserRootW = 0, browserRootH = 0;
+    private android.view.View browserRootView = null;
+    /** Permanent sync: browser content root is fixed-size and shown via
+     *  scale transform inside the wrap window; controls live on the wrap.
+     *  Any window size change MUST re-apply this scale or content and
+     *  controls detach (panel looks shifted, dots float away). */
+    private void applyBrowserScale(){
+        try{
+            if(browserRootView==null || browserLp==null
+                    || browserRootW<=0 || browserRootH<=0) return;
+            browserRootView.setPivotX(0f); browserRootView.setPivotY(0f);
+            browserRootView.setScaleX((float)browserLp.width/browserRootW);
+            browserRootView.setScaleY((float)browserLp.height/browserRootH);
+            browserRootView.setTranslationX(0f);
+            browserRootView.setTranslationY(0f);
+        }catch(Throwable ignored){}
+    }
     private void browserResumeWatchdog(final int tries){
         if(tries<=0 || !browserWasPlaying) return;
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->{
@@ -1154,12 +3238,28 @@ public class ServerService extends Service {
                     if(panelView!=null){
                         panelView.setVisibility(android.view.View.VISIBLE);
                         studyPanelOn = true;
+                        try{ if(panelGeckoSession!=null)
+                            panelGeckoSession.setActive(true); }
+                        catch(Throwable ignored){}
                     } else {
                         JSONObject req = new JSONObject();
                         req.put("text", "Study Panel\n\nএখানে question / PDF / ছবি দেখানো হবে।");
                         showPanel(req);
                     }
                 } else {
+                    // off/close stops media, same as the red dot
+                    panelKeepPlaying=false;
+                    panelHandler.removeCallbacks(panelKeepPlayingTick);
+                    try{ if(panelVideo!=null) panelVideo.pause(); }
+                    catch(Throwable ignored){}
+                    try{ if(panelWeb!=null){
+                        panelWeb.evaluateJavascript(
+                            "document.querySelectorAll('video,audio')"
+                            + ".forEach(function(m){try{m.pause();}catch(e){}})",
+                            null);
+                        panelWeb.onPause(); } }
+                    catch(Throwable ignored){}
+                    pauseGeckoMedia(panelGeckoSession);
                     if(panelView!=null)
                         panelView.setVisibility(android.view.View.GONE);
                     studyPanelOn = false;
@@ -1182,8 +3282,25 @@ public class ServerService extends Service {
             }catch(Throwable ignored){}
         });
     }
+    /** Close means media stops: pause every media element in the page,
+     *  then deactivate the Gecko session so nothing keeps playing
+     *  invisibly in the background. */
+    private void pauseGeckoMedia(org.mozilla.geckoview.GeckoSession sess){
+        if(sess==null) return;
+        try{ sess.loadUri("javascript:(function(){document.querySelectorAll('video,audio')"
+                + ".forEach(function(m){try{m.pause();}catch(e){}});})()"); }
+        catch(Throwable ignored){}
+        try{ sess.setActive(false); }catch(Throwable ignored){}
+    }
     private void hideBrowserPanel(){
         browserPanelOn = false;
+        // clear resume guards first so the pause below cannot trigger
+        // the resize watchdog and restart playback after close
+        browserWasPlaying = false;
+        browserGuardUntil = 0;
+        browserResizing = false;
+        try{ if(browserMedia!=null) browserMedia.pause(); }catch(Throwable ignored){}
+        pauseGeckoMedia(browserSession);
         hideNav(browserNav);
         setBrowserFocusable(false);
         try{ if(browserView!=null) browserView.setVisibility(android.view.View.GONE); }catch(Throwable ignored){}
@@ -1202,8 +3319,189 @@ public class ServerService extends Service {
     }
     private int panelBg(){ return isDarkMode()?0xF21C1C1E:0xF2FFFFFF; }
     private int panelFg(){ return isDarkMode()?0xFFF5F5F7:0xFF111111; }
-    private int panelCloseBg(){ return isDarkMode()?0xFF2C2C2E:0xFFFFFFFF; }
-    private int panelCloseStroke(){ return isDarkMode()?0xFF636366:0xFF9AA0A6; }
+    private int panelCloseBg(){ return 0x99FF3B30; } // Apple-style red close
+    private int panelCloseStroke(){ return 0xFFD70015; }
+
+    /** Apple traffic lights beside red close: orange minimize to a
+     *  small bubble (panel NOT closed/cut; tap bubble to restore exact
+     *  size/position), green maximize/restore. Small, slightly
+     *  transparent. Session goes inactive while bubbled (battery). */
+    /** Small transparent panel number badge, top-left corner. */
+    private void addPanelNumber(android.widget.FrameLayout root,
+            android.util.DisplayMetrics dm, int num){
+        android.widget.TextView b = new android.widget.TextView(this);
+        b.setText(String.valueOf(num)); b.setTextSize(11);
+        b.setTextColor(0xE6FFFFFF);
+        b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        b.setGravity(android.view.Gravity.CENTER);
+        b.setElevation(60f);
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xAA808080); bg.setCornerRadius(999f);
+        b.setBackground(bg);
+        int sz=(int)(16*dm.density);
+        android.widget.FrameLayout.LayoutParams blp =
+            new android.widget.FrameLayout.LayoutParams(sz,sz);
+        blp.gravity = android.view.Gravity.TOP|android.view.Gravity.START;
+        blp.topMargin=(int)(8*dm.density);
+        blp.leftMargin=(int)(8*dm.density);
+        root.addView(b, blp);
+        b.bringToFront();
+    }
+    /** POST /panel_layout {panel:left|middle|browser|panel4|panel5|panel6,
+     *  x,y,w,h} device px. Moves/resizes an open panel exactly. */
+    private JSONObject panelLayout(JSONObject req) throws Exception {
+        final String panel = req.optString("panel","");
+        final int x=req.optInt("x",-1), y=req.optInt("y",-1);
+        final int w=req.optInt("w",-1), h=req.optInt("h",-1);
+        final android.view.View[] viewBox = new android.view.View[1];
+        final android.view.WindowManager.LayoutParams[] lpBox =
+            new android.view.WindowManager.LayoutParams[1];
+        if(panel.equals("left")){ viewBox[0]=panelView; lpBox[0]=panelLp; }
+        else if(panel.equals("middle")){ viewBox[0]=thirdView; lpBox[0]=thirdLp; }
+        else if(panel.equals("browser")){ viewBox[0]=browserView; lpBox[0]=browserLp; }
+        else if(panel.startsWith("panel") && panel.length()==6
+                && panel.charAt(5)>='4' && panel.charAt(5)<='6'){
+            int idx=panel.charAt(5)-'4';
+            viewBox[0]=extraView[idx]; lpBox[0]=extraLp[idx];
+        }
+        JSONObject o=new JSONObject();
+        if(viewBox[0]==null || lpBox[0]==null){
+            o.put("ok",false); o.put("error","panel not open: "+panel); return o;
+        }
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try{
+                if(x>=0) lpBox[0].x=x;
+                if(y>=0) lpBox[0].y=y;
+                if(w>0) lpBox[0].width=w;
+                if(h>0) lpBox[0].height=h;
+                if(panel.equals("browser")) applyBrowserScale();
+                ((android.view.WindowManager)getSystemService(WINDOW_SERVICE))
+                    .updateViewLayout(viewBox[0], lpBox[0]);
+            }catch(Throwable ignored){}
+        });
+        o.put("ok",true); o.put("panel",panel);
+        return o;
+    }
+    private android.widget.TextView trafficBtn(
+            android.widget.FrameLayout root, android.util.DisplayMetrics dm,
+            String glyph, int color, int stroke, int rightDp){
+        android.widget.TextView b = new android.widget.TextView(this);
+        b.setText(glyph); b.setTextSize(10);
+        b.setTextColor(0xFFFFFFFF);
+        b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        b.setElevation(60f);
+        b.setGravity(android.view.Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(color);
+        bg.setStroke(Math.max(1,(int)(1f*dm.density)),stroke);
+        bg.setCornerRadius(999f);
+        b.setBackground(bg);
+        int sz=(int)(13*dm.density);
+        android.widget.FrameLayout.LayoutParams blp =
+            new android.widget.FrameLayout.LayoutParams(sz,sz);
+        blp.gravity = android.view.Gravity.TOP|android.view.Gravity.END;
+        blp.topMargin=(int)(8*dm.density);
+        blp.rightMargin=(int)(rightDp*dm.density);
+        root.addView(b, blp);
+        b.bringToFront();
+        return b;
+    }
+    // windowView MUST be the view added to WindowManager. Browser panel
+    // root is a scaled child of wrap; updateViewLayout(root, lp) replaced
+    // root's FrameLayout params with WindowManager.LayoutParams and the
+    // next measure crashed the whole process (ClassCastException,
+    // 2026-12-20) closing every panel. Controls/bubble live on windowView
+    // so they are unscaled and same size as other panels.
+    private void addMinimizeButton(final android.widget.FrameLayout root,
+            final android.widget.FrameLayout windowView,
+            final android.util.DisplayMetrics dm, final int panelNum,
+            final android.view.WindowManager.LayoutParams lp,
+            final android.view.WindowManager wm,
+            final java.util.function.Consumer<Boolean> onBubble){
+        final int[] saved = new int[4];
+        final boolean[] bubbled = {false};
+        final boolean[] maximized = {false};
+        final java.util.Map<android.view.View,Integer> childVis = new java.util.HashMap<>();
+        final android.widget.TextView bubble = new android.widget.TextView(this);
+        bubble.setText(panelNum>0?String.valueOf(panelNum):"\u29c9"); bubble.setTextSize(22);
+        bubble.setTextColor(0xFFFFFFFF);
+        bubble.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        bubble.setGravity(android.view.Gravity.CENTER);
+        bubble.setElevation(70f);
+        android.graphics.drawable.GradientDrawable bbg =
+                new android.graphics.drawable.GradientDrawable();
+        bbg.setColor(0xE63A3A3C); bbg.setCornerRadius(999f);
+        bbg.setStroke(Math.max(2,(int)(1.5f*dm.density)),0xE6FF9500);
+        bubble.setBackground(bbg);
+        bubble.setVisibility(android.view.View.GONE);
+        windowView.addView(bubble, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        final Runnable restoreBubble = () -> {
+            if(!bubbled[0]) return;
+            bubbled[0]=false;
+            lp.width=saved[0]; lp.height=saved[1]; lp.x=saved[2]; lp.y=saved[3];
+            for(int i=0;i<windowView.getChildCount();i++){
+                android.view.View c=windowView.getChildAt(i);
+                if(c!=bubble){
+                    Integer vis=childVis.get(c);
+                    c.setVisibility(vis!=null?vis:android.view.View.VISIBLE);
+                }
+            }
+            bubble.setVisibility(android.view.View.GONE);
+            try{ wm.updateViewLayout(windowView,lp); }catch(Throwable ignored){}
+            if(onBubble!=null) onBubble.accept(false);
+        };
+        bubble.setOnTouchListener(new android.view.View.OnTouchListener(){
+            float sx,sy; int ox,oy; boolean dragged;
+            public boolean onTouch(android.view.View v, android.view.MotionEvent e){
+                if(!bubbled[0]) return false;
+                if(e.getAction()==android.view.MotionEvent.ACTION_DOWN){
+                    sx=e.getRawX(); sy=e.getRawY(); ox=lp.x; oy=lp.y; dragged=false; return true;
+                } else if(e.getAction()==android.view.MotionEvent.ACTION_MOVE){
+                    float dx=e.getRawX()-sx, dy=e.getRawY()-sy;
+                    if(Math.abs(dx)>12*dm.density || Math.abs(dy)>12*dm.density) dragged=true;
+                    if(dragged){
+                        lp.x=Math.max(0,Math.min(dm.widthPixels-lp.width, ox+(int)dx));
+                        lp.y=Math.max(0,Math.min(dm.heightPixels-lp.height, oy+(int)dy));
+                        try{ wm.updateViewLayout(windowView,lp); }catch(Throwable ignored){}
+                    }
+                    return true;
+                } else if(e.getAction()==android.view.MotionEvent.ACTION_UP
+                        || e.getAction()==android.view.MotionEvent.ACTION_CANCEL){
+                    if(!dragged && e.getAction()==android.view.MotionEvent.ACTION_UP)
+                        restoreBubble.run();
+                    return true;
+                }
+                return true;
+            }});
+        android.widget.TextView mn = trafficBtn(windowView,dm,"",
+                0x99FF9500,0x99CC7700,24);
+        mn.setOnClickListener(v -> {
+            if(bubbled[0]) return;
+            saved[0]=lp.width; saved[1]=lp.height; saved[2]=lp.x; saved[3]=lp.y;
+            bubbled[0]=true;
+            int bs=(int)(56*dm.density);
+            lp.width=bs; lp.height=bs;
+            // bubble docks at right corner; restore returns to saved place
+            lp.x=Math.max(0, dm.widthPixels-bs-(int)(16*dm.density));
+            lp.y=Math.max(0, dm.heightPixels-bs-(int)(90*dm.density));
+            childVis.clear();
+            for(int i=0;i<windowView.getChildCount();i++){
+                android.view.View c=windowView.getChildAt(i);
+                if(c!=bubble){
+                    childVis.put(c,c.getVisibility());
+                    c.setVisibility(android.view.View.GONE);
+                }
+            }
+            bubble.setVisibility(android.view.View.VISIBLE);
+            bubble.bringToFront();
+            try{ wm.updateViewLayout(windowView,lp); }catch(Throwable ignored){}
+            if(onBubble!=null) onBubble.accept(true);
+        });
+    }
     private void themeViewTree(android.view.View v){
         if(v==null) return;
         try{
@@ -1211,7 +3509,7 @@ public class ServerService extends Service {
                 android.widget.TextView tv=(android.widget.TextView)v;
                 String t=String.valueOf(tv.getText());
                 if(t.equals("\u2715")){
-                    tv.setTextColor(panelFg());
+                    tv.setTextColor(0xFFFFFFFF);
                     if(tv.getBackground() instanceof android.graphics.drawable.GradientDrawable){
                         android.graphics.drawable.GradientDrawable d=
                             (android.graphics.drawable.GradientDrawable)tv.getBackground();
@@ -1222,6 +3520,7 @@ public class ServerService extends Service {
                     tv.setTextColor(panelFg());
                 }
             }
+            if("cornerMask".equals(v.getTag())) v.invalidate();
             if(v instanceof android.view.ViewGroup){
                 android.view.ViewGroup g=(android.view.ViewGroup)v;
                 for(int i=0;i<g.getChildCount();i++) themeViewTree(g.getChildAt(i));
@@ -1230,7 +3529,8 @@ public class ServerService extends Service {
     }
     private void applyPanelTheme(){
         try{
-            android.view.View[] roots={panelView,thirdView,cameraView};
+            android.view.View[] roots={panelView,thirdView,cameraView,
+                extraView[0],extraView[1],extraView[2]};
             for(android.view.View r: roots){
                 if(r!=null && r.getBackground() instanceof android.graphics.drawable.GradientDrawable)
                     ((android.graphics.drawable.GradientDrawable)r.getBackground()).setColor(panelBg());
@@ -1250,6 +3550,9 @@ public class ServerService extends Service {
             if(panelGecko!=null) panelGecko.setBackgroundColor(panelBg());
             if(thirdGecko!=null) thirdGecko.setBackgroundColor(panelBg());
             if(browserGecko!=null) browserGecko.setBackgroundColor(panelBg());
+            for(int i=0;i<3;i++)
+                if(extraGecko[i]!=null)
+                    extraGecko[i].setBackgroundColor(panelBg());
             if(browserRuntime!=null) browserRuntime.getSettings()
                 .setPreferredColorScheme(org.mozilla.geckoview.GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM);
         }catch(Throwable ignored){}
@@ -1258,21 +3561,38 @@ public class ServerService extends Service {
         super.onConfigurationChanged(newConfig);
         new android.os.Handler(android.os.Looper.getMainLooper()).post(this::applyPanelTheme);
     }
+
     private void ensureBrowserRuntime(){
         if(browserRuntime==null){
             org.mozilla.geckoview.GeckoRuntimeSettings rs=
                 new org.mozilla.geckoview.GeckoRuntimeSettings.Builder()
-                    .javaScriptEnabled(true).consoleOutput(true).debugLogging(true)
+                    .javaScriptEnabled(true)
+                    .lowMemoryDetection(true)
                     .loginAutofillEnabled(true)
                     .preferredColorScheme(org.mozilla.geckoview.GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM).build();
             browserRuntime=org.mozilla.geckoview.GeckoRuntime.create(this, rs);
             installBrowserTextExtension();
+            installAdBlockExtension();
+            applyAdBlocking();
         }
     }
-    private org.mozilla.geckoview.GeckoSession newPanelGeckoSession(){
+    private org.mozilla.geckoview.GeckoSession newPanelGeckoSession(final String panelName){
         ensureBrowserRuntime();
         org.mozilla.geckoview.GeckoSession sess=new org.mozilla.geckoview.GeckoSession();
+        sess.setContentDelegate(new org.mozilla.geckoview.GeckoSession.ContentDelegate(){
+            public void onTitleChange(org.mozilla.geckoview.GeckoSession s2,String t){
+                if(t!=null && t.startsWith("RTX")){ handlePanelTextChunk(panelName,t); return; }
+                panelLastTitle.put(panelName,t==null?"":t);
+            }
+        });
+        sess.setNavigationDelegate(new org.mozilla.geckoview.GeckoSession.NavigationDelegate(){
+            public void onLocationChange(org.mozilla.geckoview.GeckoSession s2,String u,
+                java.util.List<org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission> perms,Boolean g){
+                if(u!=null&&!u.isEmpty()&&!u.startsWith("about:")) panelLastUrl.put(panelName,u);
+            }
+        });
         sess.open(browserRuntime); sess.setActive(true);
+        schedulePanelIdle();
         return sess;
     }
     /** Rounded corners on content surfaces too: parent clip does not
@@ -1284,21 +3604,108 @@ public class ServerService extends Service {
             public void getOutline(android.view.View view, android.graphics.Outline o){
                 o.setRoundRect(0,0,view.getWidth(),view.getHeight(),r); }});
         v.setClipToOutline(true);
+        // Root cause of corner poke-out (10.43): Gecko creates/recreates
+        // its inner SurfaceView asynchronously, often AFTER the one-shot
+        // delayed re-clips ran, so the new surface never got a corner
+        // radius and its square page corner showed outside the panel
+        // curve. Fix permanently: clip on hierarchy change (surface
+        // added), on every surfaceCreated/surfaceChanged (surface
+        // recreated), and on layout/attach as before.
+        clipSurfaceDescendants(v, radiusDp);
+        if(v instanceof android.view.ViewGroup){
+            ((android.view.ViewGroup)v).setOnHierarchyChangeListener(
+                new android.view.ViewGroup.OnHierarchyChangeListener(){
+                    public void onChildViewAdded(android.view.View parent,
+                            android.view.View child){
+                        clipSurfaceDescendants(v, radiusDp);
+                    }
+                    public void onChildViewRemoved(android.view.View parent,
+                            android.view.View child){}
+                });
+        }
+        v.addOnLayoutChangeListener((view,l,t,rt,b,ol,ot,ort,ob)->
+            clipSurfaceDescendants(view, radiusDp));
+        v.addOnAttachStateChangeListener(
+            new android.view.View.OnAttachStateChangeListener(){
+                public void onViewAttachedToWindow(android.view.View view){
+                    clipSurfaceDescendants(view, radiusDp);
+                    view.postDelayed(()->clipSurfaceDescendants(view, radiusDp), 500);
+                    view.postDelayed(()->clipSurfaceDescendants(view, radiusDp), 1500);
+                    view.postDelayed(()->clipSurfaceDescendants(view, radiusDp), 4000);
+                }
+                public void onViewDetachedFromWindow(android.view.View view){}
+            });
+        v.postDelayed(()->clipSurfaceDescendants(v, radiusDp), 300);
+        v.postDelayed(()->clipSurfaceDescendants(v, radiusDp), 4000);
     }
-    /** Content inset like the browser panel (6dp inside the 28dp rounded
-     *  root): Gecko/Video surfaces ignore clipToOutline, so filling the
-     *  root pokes square corners outside the curve (the user 2026-12-19). */
+    private void applySurfaceCorner(android.view.SurfaceView c, float radiusDp){
+        // SurfaceControl.setCornerRadius does not exist on this device
+        // (NoSuchMethodException, 10.45) and TextureView brought jitter
+        // back (10.44), so corners are masked by CornerMaskView in the
+        // panel root instead. Nothing to do per-surface.
+    }
+    private void clipSurfaceDescendants(android.view.View v, float radiusDp){
+        if(v instanceof android.view.SurfaceView){
+            android.view.SurfaceView sv=(android.view.SurfaceView)v;
+            final float r=radiusDp
+                *getResources().getDisplayMetrics().density;
+            if(!Boolean.TRUE.equals(sv.getTag(0x7f0c0002))){
+                sv.setTag(0x7f0c0002,Boolean.TRUE);
+                sv.setOutlineProvider(new android.view.ViewOutlineProvider(){
+                    public void getOutline(android.view.View view,
+                            android.graphics.Outline o){
+                        o.setRoundRect(0,0,view.getWidth(),
+                            view.getHeight(),r); }});
+                sv.setClipToOutline(true);
+                // Recreated surface = new SurfaceControl with no radius:
+                // re-apply the moment it is created/changes size.
+                try{
+                    sv.getHolder().addCallback(
+                        new android.view.SurfaceHolder.Callback(){
+                            public void surfaceCreated(
+                                    android.view.SurfaceHolder h){
+                                applySurfaceCorner(sv, radiusDp);
+                            }
+                            public void surfaceChanged(
+                                    android.view.SurfaceHolder h,
+                                    int f,int w,int ht){
+                                applySurfaceCorner(sv, radiusDp);
+                            }
+                            public void surfaceDestroyed(
+                                    android.view.SurfaceHolder h){}
+                        });
+                }catch(Throwable ignored){}
+            }
+            applySurfaceCorner(sv, radiusDp);
+        }
+        if(v instanceof android.view.ViewGroup){
+            android.view.ViewGroup g=(android.view.ViewGroup)v;
+            for(int i=0;i<g.getChildCount();i++)
+                clipSurfaceDescendants(g.getChildAt(i), radiusDp);
+        }
+    }
+    /** Very slim border + previous rounded corner (all panels 1-6):
+     *  content inset only 4dp inside the 28dp rounded root, content
+     *  itself clipped to 24dp so its corners follow the root curve
+     *  and nothing pokes outside. */
     private android.widget.FrameLayout.LayoutParams panelContentLp(){
         android.widget.FrameLayout.LayoutParams lp=
             new android.widget.FrameLayout.LayoutParams(-1,-1);
-        int inset=(int)(6*getResources().getDisplayMetrics().density);
+        int inset=(int)(8.5f*getResources().getDisplayMetrics().density);
         lp.setMargins(inset,inset,inset,inset);
         return lp;
     }
     private org.mozilla.geckoview.GeckoView makePanelGecko(
             org.mozilla.geckoview.GeckoSession sess){
         org.mozilla.geckoview.GeckoView v=new org.mozilla.geckoview.GeckoView(this);
-        applyRoundedClip(v,24f);
+        // SurfaceView backend (120Hz direct composition). Corner
+        // geometry: content inset 8.5dp inside the 28dp root puts
+        // the square surface corner inside the outer curve
+        // (8.5 >= 28*(1-1/sqrt2)=8.2), so no square corner pokes
+        // out and no black corner triangle is painted. Border is
+        // the slimmed 8.5dp ring (was 10dp in the version the user
+        // screenshot-approved for refresh+corner).
+        applyRoundedClip(v,19.5f);
         v.setBackgroundColor(panelBg());
         v.setSession(sess);
         v.setVisibility(android.view.View.GONE);
@@ -1405,6 +3812,208 @@ public class ServerService extends Service {
             android.util.Log.i("ReflexBrowser","focusable="+focusable);
         }catch(Throwable ignored){}
     }
+
+    // Dynamic focus for Study Panel + Panel 3, mirroring browser panel:
+    // NOT_FOCUSABLE by default (no focus steal / multi-window block),
+    // touch inside clears it so keyboard + shell typing land in that
+    // panel's GeckoView; outside touch restores it. Only one panel
+    // holds input focus at a time.
+    private void setAnyPanelFocusable(android.view.View view,
+            android.view.WindowManager.LayoutParams lp, boolean focusable){
+        try{
+            if(view==null || lp==null) return;
+            // 10.55 per-panel agents: each panel keeps its OWN focus
+            // state; taking focus in one panel never releases another.
+            // (Android IME/keyboard focus is still OS-single, but agent
+            // typing is per-session JS and needs no keyboard focus.)
+            int nf = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            int want = focusable ? (lp.flags & ~nf) : (lp.flags | nf);
+            if(want==lp.flags) return;
+            lp.flags = want;
+            ((android.view.WindowManager)getSystemService(WINDOW_SERVICE))
+                .updateViewLayout(view, lp);
+            android.util.Log.i("ReflexPanelFocus","focusable="+focusable);
+        }catch(Throwable ignored){}
+    }
+    /** Panel windows must request the display's current refresh rate:
+     *  without it Android's frame-rate category caps overlays at the
+     *  "normal" rate (60Hz here) while the display runs 120Hz, which
+     *  reads as jitter. No battery saver involved. */
+    private float currentRefreshRate(){
+        try{
+            android.hardware.display.DisplayManager dm=
+                (android.hardware.display.DisplayManager)
+                getSystemService(DISPLAY_SERVICE);
+            android.view.Display d=dm.getDisplay(
+                android.view.Display.DEFAULT_DISPLAY);
+            if(d!=null) return d.getMode().getRefreshRate();
+        }catch(Throwable ignored){}
+        return 0f;
+    }
+    private void applyPanelRefresh(
+            android.view.WindowManager.LayoutParams lp){
+        try{
+            float r=currentRefreshRate();
+            if(r>0) lp.preferredRefreshRate=r;
+        }catch(Throwable ignored){}
+    }
+    /** Panel root with browser-style dynamic focus. Chrome touches
+     *  (corner grips, top drag/close strip, bottom nav) never toggle
+     *  focus, so resize/drag/close keep working. */
+
+    // TextureView corner clip (original browser-panel method) costs
+    // frame rate when all six Gecko sessions composite at once.
+    // Only the touched panel stays active; others keep their last
+    // texture frame visible but stop compositing. A panel playing
+    // media (browser song/video) is never deactivated.
+    private volatile long lastPanelTouchMs = 0;
+    private void activateOnlyPanel(
+            org.mozilla.geckoview.GeckoSession keep){
+        lastPanelTouchMs = System.currentTimeMillis();
+        try{ if(keep!=null) keep.setActive(true); }
+        catch(Throwable ignored){}
+    }
+    private void schedulePanelIdle(){}
+    /** Paints panelBg over everything outside the content's rounded
+     *  rect (frame ring + corner triangles), so a square Gecko
+     *  SurfaceView page corner can never appear outside the panel
+     *  curve, while SurfaceView composition stays 120Hz smooth.
+     *  Slim stroke redrawn on the root curve. Static: redraws only
+     *  on resize/theme, no per-frame cost. */
+    class CornerMaskView extends android.view.View {
+        CornerMaskView(android.content.Context ctx){ super(ctx);
+            setTag("cornerMask"); setClickable(false); setFocusable(false); setElevation(40f);
+        }
+        protected void onDraw(android.graphics.Canvas canvas){
+            float d=getResources().getDisplayMetrics().density;
+            float inset=8.5f*d, r=19.5f*d;
+            android.graphics.Path path=new android.graphics.Path();
+            path.setFillType(android.graphics.Path.FillType.EVEN_ODD);
+            // Only the slim ring between the 28dp outer curve and the
+            // 24dp content curve. Painting the whole square outside
+            // the content rect filled the corner triangles outside
+            // the outer curve with panelBg (black square corners,
+            // page never reaches the corner). Root clipToOutline
+            // (FocusPanelLayout) clips the square SurfaceView corner
+            // to the outer curve, so triangles stay transparent.
+            path.addRoundRect(new android.graphics.RectF(
+                0,0,getWidth(),getHeight()),28*d,28*d,
+                android.graphics.Path.Direction.CW);
+            path.addRoundRect(new android.graphics.RectF(
+                inset,inset,getWidth()-inset,getHeight()-inset),r,r,
+                android.graphics.Path.Direction.CW);
+            android.graphics.Paint paint=new android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG);
+            paint.setColor(panelBg());
+            canvas.drawPath(path,paint);
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1f,0.5f*d));
+            paint.setColor(0xFFD8DCE6);
+            float half=paint.getStrokeWidth()/2f;
+            canvas.drawRoundRect(new android.graphics.RectF(
+                half,half,getWidth()-half,getHeight()-half),
+                28*d,28*d,paint);
+        }
+    }
+    class FocusPanelLayout extends android.widget.FrameLayout {
+        android.view.WindowManager.LayoutParams lpRef = null;
+        java.util.function.Supplier<org.mozilla.geckoview.GeckoView> geckoRef = null;
+        java.util.function.Supplier<android.view.View> navRef = null;
+        FocusPanelLayout(android.content.Context ctx){ super(ctx);
+            // HW outline clip to the 28dp rounded root. The old
+            // dispatchDraw clipPath allocated a Path every frame and
+            // forced an expensive anti-aliased path clip on all six
+            // panels (median 19ms frames, 57% janky at 120Hz).
+            final float r=28*getResources().getDisplayMetrics().density;
+            setOutlineProvider(new android.view.ViewOutlineProvider(){
+                public void getOutline(android.view.View view,
+                        android.graphics.Outline o){
+                    o.setRoundRect(0,0,view.getWidth(),view.getHeight(),r);
+                }});
+            addView(new CornerMaskView(ctx),
+                new android.widget.FrameLayout.LayoutParams(-1,-1));
+        }
+        private boolean isChromeTouch(android.view.MotionEvent e){
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            float x=e.getX(), y=e.getY();
+            int w=getWidth(), h=getHeight();
+            if(w<=0||h<=0) return false;
+            float g=52*dm.density;
+            boolean corner=(x<g||x>w-g)&&(y<g||y>h-g);
+            boolean top=y<50*dm.density;
+            boolean nav=y>h-72*dm.density && Math.abs(x-w/2f)<80*dm.density;
+            return corner||top||nav;
+        }
+        public boolean dispatchTouchEvent(android.view.MotionEvent e){
+            try{
+                if(e.getAction()==android.view.MotionEvent.ACTION_DOWN){
+                    if(navRef!=null) showNavTemporarily(navRef.get());
+                    org.mozilla.geckoview.GeckoView gv =
+                        geckoRef==null?null:geckoRef.get();
+                    if(gv!=null && gv.getSession()!=null)
+                        activateOnlyPanel(gv.getSession());
+                }
+                if(e.getAction()==android.view.MotionEvent.ACTION_OUTSIDE){
+                    setAnyPanelFocusable(this, lpRef, false);
+                    org.mozilla.geckoview.GeckoView g =
+                        geckoRef==null?null:geckoRef.get();
+                    if(g!=null) g.clearFocus();
+                }
+            }catch(Throwable ignored){}
+            return super.dispatchTouchEvent(e);
+        }
+        public boolean onInterceptTouchEvent(android.view.MotionEvent e){
+            try{
+                if(e.getAction()==android.view.MotionEvent.ACTION_OUTSIDE){
+                    setAnyPanelFocusable(this, lpRef, false);
+                } else if(e.getAction()==android.view.MotionEvent.ACTION_DOWN
+                        && isChromeTouch(e)){
+                    // Top search bars sit in chrome strip: still take
+                    // focus (no consume) so input tap raises keyboard.
+                    setAnyPanelFocusable(this, lpRef, true);
+                    return false;
+                } else if(e.getAction()==android.view.MotionEvent.ACTION_DOWN
+                        && lpRef!=null
+                        && (lpRef.flags & android.view.WindowManager
+                            .LayoutParams.FLAG_NOT_FOCUSABLE)!=0){
+                    // Toggling focusability mid-touch cancels the tap
+                    // before Gecko sees it: consume, take focus, then
+                    // re-dispatch the same tap once focusable.
+                    setAnyPanelFocusable(this, lpRef, true);
+                    android.util.DisplayMetrics dm =
+                        getResources().getDisplayMetrics();
+                    if(e.getY() < 50*dm.density) return false;
+                    final float tx=e.getX(), ty=e.getY();
+                    postDelayed(() -> {
+                        try{
+                            org.mozilla.geckoview.GeckoView g =
+                                geckoRef==null?null:geckoRef.get();
+                            if(g!=null) g.requestFocus();
+                            long now=android.os.SystemClock.uptimeMillis();
+                            android.view.MotionEvent d=android.view.MotionEvent
+                                .obtain(now,now,android.view.MotionEvent
+                                    .ACTION_DOWN,tx,ty,0);
+                            android.view.MotionEvent u=android.view.MotionEvent
+                                .obtain(now,now+60,android.view.MotionEvent
+                                    .ACTION_UP,tx,ty,0);
+                            dispatchTouchEvent(d);
+                            dispatchTouchEvent(u);
+                            d.recycle(); u.recycle();
+                            // No explicit showSoftInput: Gecko raises the
+                            // keyboard only when an editable element is
+                            // focused (search/input), not on any tap
+                            // (the user 2026-12-20).
+                        }catch(Throwable ignored){}
+                    }, 180);
+                    return true;
+                }
+            }catch(Throwable ignored){}
+            return false;
+        }
+        public boolean onTouchEvent(android.view.MotionEvent e){
+            return true; // consume intercepted first tap (re-dispatched)
+        }
+    }
     /** Four-corner resize for Study-like panels: grab any corner,
      *  opposite corner stays anchored. */
     private void addCornerResize(final android.widget.FrameLayout root,
@@ -1434,23 +4043,32 @@ public class ServerService extends Service {
             final int dirX=c[0], dirY=c[1];
             android.view.View grip = new android.view.View(this);
             grip.setElevation(20f); // above content/nav: every corner grabbable
-            int gsz=(int)(84*dm.density);
+            int gsz=(int)(44*dm.density); // corner-only, small so scroll near edges never grabs resize
             android.widget.FrameLayout.LayoutParams glp =
                 new android.widget.FrameLayout.LayoutParams(gsz,gsz);
             glp.gravity = (dirY<0?android.view.Gravity.TOP:android.view.Gravity.BOTTOM)
                     | (dirX<0?android.view.Gravity.START:android.view.Gravity.END);
+            if(dirX>0 && dirY<0) glp.topMargin=(int)(40*dm.density);
             root.addView(grip, glp);
             grip.setOnTouchListener(new android.view.View.OnTouchListener(){
-                float sx,sy; int ox,oy,ow,oh;
+                float sx,sy; int ox,oy,ow,oh; int mode; // 0 undecided 1 resize 2 scroll-ignore
                 public boolean onTouch(android.view.View v, android.view.MotionEvent e){
                     int act=e.getActionMasked();
                     if(act==android.view.MotionEvent.ACTION_DOWN){
-                        sx=e.getRawX(); sy=e.getRawY();
+                        sx=e.getRawX(); sy=e.getRawY(); mode=0;
                         ox=lp.x; oy=lp.y; ow=lp.width; oh=lp.height;
                         android.util.Log.i("ReflexResize","corner down "+dirX+","+dirY+" "+ow+"x"+oh+" at "+ox+","+oy);
                         return true;
                     } else if(act==android.view.MotionEvent.ACTION_MOVE){
                         int dx=(int)(e.getRawX()-sx), dy=(int)(e.getRawY()-sy);
+                        // Vertical-dominant drag starting in a corner grip
+                        // is a scroll, not a resize (Panel 5 size changed
+                        // while scrolling): ignore it, size stays fixed.
+                        // Diagonal/horizontal drag resizes as before.
+                        if(mode==0 && Math.max(Math.abs(dx),Math.abs(dy))>28)
+                            mode = Math.abs(dx)>=Math.abs(dy)*0.5f ? 1 : 2;
+                        if(mode==2) return true;
+                        if(mode==0) return true;
                         int nw=Math.max(320, ow + dirX*dx);
                         int nh=Math.max(320, oh + dirY*dy);
                         if(square){
@@ -1471,47 +4089,7 @@ public class ServerService extends Service {
                     } return true;
                 }});
         }
-        // Edge grips: hold any of the four edges to resize too.
-        final int[][] edges = {{0,1},{-1,0},{1,0}}; // top edge = drag pill
-        for(final int[] ed : edges){
-            final int dirX=ed[0], dirY=ed[1];
-            android.view.View grip = new android.view.View(this);
-            grip.setElevation(20f);
-            int gsz=(int)(72*dm.density);
-            android.widget.FrameLayout.LayoutParams glp =
-                new android.widget.FrameLayout.LayoutParams(
-                    dirX==0 ? (int)(160*dm.density) : gsz,
-                    dirY==0 ? (int)(160*dm.density) : gsz);
-            glp.gravity = dirY<0 ? android.view.Gravity.TOP|android.view.Gravity.CENTER_HORIZONTAL
-                    : dirY>0 ? android.view.Gravity.BOTTOM|android.view.Gravity.CENTER_HORIZONTAL
-                    : dirX<0 ? android.view.Gravity.START|android.view.Gravity.CENTER_VERTICAL
-                    : android.view.Gravity.END|android.view.Gravity.CENTER_VERTICAL;
-            root.addView(grip, glp);
-            grip.setOnTouchListener(new android.view.View.OnTouchListener(){
-                float sx,sy; int ox,oy,ow,oh;
-                public boolean onTouch(android.view.View v, android.view.MotionEvent e){
-                    int act=e.getActionMasked();
-                    if(act==android.view.MotionEvent.ACTION_DOWN){
-                        sx=e.getRawX(); sy=e.getRawY();
-                        ox=lp.x; oy=lp.y; ow=lp.width; oh=lp.height;
-                        return true;
-                    } else if(act==android.view.MotionEvent.ACTION_MOVE){
-                        int dx=(int)(e.getRawX()-sx), dy=(int)(e.getRawY()-sy);
-                        int nw=dirX==0?ow:Math.max(320, ow+dirX*dx);
-                        int nh=dirY==0?oh:Math.max(320, oh+dirY*dy);
-                        if(square){
-                            int delta=dirX!=0?dirX*dx:dirY*dy;
-                            int side=Math.max(280, ow+delta); nw=side; nh=side;
-                        }
-                        lp.x = dirX<0 ? ox+(ow-nw) : dirX==0&&square ? ox+(ow-nw)/2 : ox;
-                        lp.y = dirY<0 ? Math.max(0,oy+(oh-nh)) : dirY==0&&square ? Math.max(0,oy+(oh-nh)/2) : oy;
-                        lp.width=nw; lp.height=nh;
-                        try{ wm.updateViewLayout(root,lp); }catch(Throwable ignored){}
-                        if(onResize!=null) root.post(onResize);
-                        return true;
-                    } return true;
-                }});
-        }
+        // Resize is corner-only (the user 2026-12-20): no edge/side grips.
     }
     /** Four-corner resize for the Browser panel, scale-transform only so
      *  GeckoView is never relaid out and playback never pauses. */
@@ -1535,14 +4113,15 @@ public class ServerService extends Service {
             final int dirX=c[0], dirY=c[1];
             android.view.View grip = new android.view.View(this);
             grip.setElevation(20f); // above content/nav: every corner grabbable
-            int gsz=(int)(84*dm.density);
+            int gsz=(int)(44*dm.density); // corner-only, small so scroll near edges never grabs resize
             android.widget.FrameLayout.LayoutParams glp =
                 new android.widget.FrameLayout.LayoutParams(gsz,gsz);
             glp.gravity = (dirY<0?android.view.Gravity.TOP:android.view.Gravity.BOTTOM)
                     | (dirX<0?android.view.Gravity.START:android.view.Gravity.END);
+            if(dirX>0 && dirY<0) glp.topMargin=(int)(40*dm.density);
             root.addView(grip, glp);
             grip.setOnTouchListener(new android.view.View.OnTouchListener(){
-                float sx,sy; int ox,oy,ow,oh,nw,nh;
+                float sx,sy; int ox,oy,ow,oh,nw,nh; int mode;
                 private void applyScale(int wantLeft, int wantTop){
                     float scx=(float)nw/browserRootW, scy=(float)nh/browserRootH;
                     float px=dirX<0?browserRootW:0f;
@@ -1555,7 +4134,7 @@ public class ServerService extends Service {
                 public boolean onTouch(android.view.View v,android.view.MotionEvent e){
                     int act=e.getActionMasked();
                     if(act==android.view.MotionEvent.ACTION_DOWN){
-                        sx=e.getRawX(); sy=e.getRawY();
+                        sx=e.getRawX(); sy=e.getRawY(); mode=0;
                         ox=lp.x; oy=lp.y; ow=lp.width; oh=lp.height; nw=ow; nh=oh;
                         browserResizing=true; browserWasPlaying=browserPlaying;
                         browserGuardUntil=System.currentTimeMillis()+8000;
@@ -1565,6 +4144,9 @@ public class ServerService extends Service {
                         return true;
                     } else if(act==android.view.MotionEvent.ACTION_MOVE){
                         int dx=(int)(e.getRawX()-sx), dy=(int)(e.getRawY()-sy);
+                        if(mode==0 && Math.max(Math.abs(dx),Math.abs(dy))>28)
+                            mode = Math.abs(dx)>=Math.abs(dy)*0.5f ? 1 : 2;
+                        if(mode!=1) return true;
                         nw=Math.max(320,Math.min(dm.widthPixels, ow+dirX*dx));
                         nh=Math.max(320,Math.min(dm.heightPixels, oh+dirY*dy));
                         applyScale(dirX<0?ow-nw:0, dirY<0?oh-nh:0);
@@ -1574,8 +4156,9 @@ public class ServerService extends Service {
                         lp.x = dirX<0 ? ox+(ow-nw) : ox;
                         lp.y = dirY<0 ? Math.max(0, oy+(oh-nh)) : oy;
                         lp.width=nw; lp.height=nh;
-                        applyScale(0,0);
+                        applyBrowserScale();
                         try{ wm.updateViewLayout(wrap,lp); }catch(Throwable ignored){}
+                        // drag was scale-only; now render at real size
                         try{ if(browserSession!=null) browserSession.setActive(true); }catch(Throwable ignored){}
                         browserResizing=false;
                         browserGuardUntil=System.currentTimeMillis()+8000;
@@ -1894,20 +4477,21 @@ public class ServerService extends Service {
                             } return true; }});
                     addCornerResize(root, lp, wm, dm, null, true);
                     android.widget.TextView cx = new android.widget.TextView(this);
-                    cx.setText("\u2715"); cx.setTextSize(13); cx.setTextColor(panelFg()); cx.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); cx.setElevation(30f);
+                    cx.setText(""); cx.setTextSize(10); cx.setTextColor(0xFFFFFFFF); cx.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); cx.setElevation(60f);
                     cx.setGravity(android.view.Gravity.CENTER);
                     android.graphics.drawable.GradientDrawable cbg = new android.graphics.drawable.GradientDrawable();
                     cbg.setColor(panelCloseBg()); cbg.setStroke(Math.max(2,(int)(1.5f*dm.density)),panelCloseStroke()); cbg.setCornerRadius(999f); cx.setBackground(cbg);
-                    int csz=(int)(30*dm.density);
+                    int csz=(int)(13*dm.density);
                     android.widget.FrameLayout.LayoutParams clp =
                         new android.widget.FrameLayout.LayoutParams(csz,csz);
                     clp.gravity = android.view.Gravity.TOP|android.view.Gravity.END;
                     clp.topMargin=(int)(34*dm.density); clp.rightMargin=(int)(34*dm.density);
                     root.addView(cx, clp);
                     cx.setOnClickListener(v -> hideCameraPanel());
+                    addMinimizeButton(root, root, dm, 0, lp, wm, b -> {}); 
                     addGlowBorder(root, 9999f, true);
                     cameraView = root; cameraLp = lp;
-                    wm.addView(root, lp);
+                    applyPanelRefresh(lp); wm.addView(root, lp);
                 }
                 cameraView.setVisibility(android.view.View.VISIBLE);
                 cameraPanelOn = true;
@@ -1996,7 +4580,9 @@ public class ServerService extends Service {
     }
     void hideThirdPanel(){
         thirdPanelOn = false;
+        setAnyPanelFocusable(thirdView, thirdLp, false);
         try{ if(thirdVideo!=null) thirdVideo.pause(); }catch(Throwable ignored){}
+        pauseGeckoMedia(thirdGeckoSession);
         try{ if(thirdView!=null) thirdView.setVisibility(android.view.View.GONE); }catch(Throwable ignored){}
     }
     void setThirdPanelOn(boolean on){
@@ -2006,6 +4592,9 @@ public class ServerService extends Service {
                     if(thirdView!=null){
                         thirdView.setVisibility(android.view.View.VISIBLE);
                         thirdPanelOn = true;
+                        try{ if(thirdGeckoSession!=null)
+                            thirdGeckoSession.setActive(true); }
+                        catch(Throwable ignored){}
                     } else {
                         JSONObject req = new JSONObject();
                         req.put("text", "Panel 3\n\nএখানে question / PDF / ছবি / video দেখানো হবে।");
@@ -2027,20 +4616,20 @@ public class ServerService extends Service {
                 android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
                 if(thirdView==null){
                     final float cornerR = 28*dm.density;
-                    android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+                    FocusPanelLayout root = new FocusPanelLayout(this);
                     android.graphics.drawable.GradientDrawable bg =
                             new android.graphics.drawable.GradientDrawable();
                     bg.setColor(panelBg()); bg.setCornerRadius(cornerR);
-                    bg.setStroke(Math.max(2,(int)(1.5f*dm.density)), 0xFFD8DCE6);
+                    bg.setStroke(Math.max(1,(int)(0.5f*dm.density)), 0xFFD8DCE6);
                     root.setBackground(bg);
                     root.setOutlineProvider(new android.view.ViewOutlineProvider(){
                         public void getOutline(android.view.View v, android.graphics.Outline o){
                             o.setRoundRect(0,0,v.getWidth(),v.getHeight(),cornerR);
                         }});
-                    root.setClipToOutline(true);
+                    // no root clipToOutline: it would clip CornerMaskView corners too
                     android.widget.ScrollView sv = new android.widget.ScrollView(this);
                     thirdScroll = sv;
-                    applyRoundedClip(sv,24f);
+                    applyRoundedClip(sv,19.5f);
                     thirdText = new android.widget.TextView(this);
                     thirdText.setTextColor(panelFg()); thirdText.setTextSize(15);
                     int pad = (int)(18*dm.density);
@@ -2049,7 +4638,7 @@ public class ServerService extends Service {
                     root.addView(sv, panelContentLp());
                     thirdImage = new android.widget.ImageView(this);
                     thirdImage.setScaleType(android.widget.ImageView.ScaleType.MATRIX);
-                    applyRoundedClip(thirdImage,24f);
+                    applyRoundedClip(thirdImage,19.5f);
                     thirdImage.setBackgroundColor(panelBg());
                     thirdImage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or2,ob) -> {
                         if(thirdImage.getVisibility()==android.view.View.VISIBLE)
@@ -2093,18 +4682,21 @@ public class ServerService extends Service {
                     thirdImage.setVisibility(android.view.View.GONE);
                     root.addView(thirdImage, panelContentLp());
                     thirdVideo = new android.widget.VideoView(this);
-                    applyRoundedClip(thirdVideo,24f);
+                    applyRoundedClip(thirdVideo,19.5f);
                     thirdVideo.setVisibility(android.view.View.GONE);
                     root.addView(thirdVideo, panelContentLp());
-                    thirdGeckoSession = newPanelGeckoSession();
+                    thirdGeckoSession = newPanelGeckoSession("middle");
                     thirdGecko = makePanelGecko(thirdGeckoSession);
                     root.addView(thirdGecko, panelContentLp());
                     final android.view.WindowManager.LayoutParams lp =
                         new android.view.WindowManager.LayoutParams(
                             (int)(dm.widthPixels*0.30), (int)(dm.heightPixels*0.80),
                             android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                |android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                |android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                             android.graphics.PixelFormat.TRANSLUCENT);
+                    lp.softInputMode=android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
                     lp.gravity = android.view.Gravity.TOP|android.view.Gravity.START;
                     lp.x = (int)(dm.widthPixels*0.36); lp.y = 120;
                     android.view.View handle = new android.view.View(this);
@@ -2137,23 +4729,27 @@ public class ServerService extends Service {
                         }});
                     addCornerResize(root, lp, wm, dm, null);
                     android.widget.TextView cx = new android.widget.TextView(this);
-                    cx.setText("\u2715"); cx.setTextSize(13); cx.setTextColor(panelFg()); cx.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); cx.setElevation(30f);
+                    cx.setText(""); cx.setTextSize(10); cx.setTextColor(0xFFFFFFFF); cx.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); cx.setElevation(60f);
                     cx.setGravity(android.view.Gravity.CENTER);
                     android.graphics.drawable.GradientDrawable cbg =
                             new android.graphics.drawable.GradientDrawable();
                     cbg.setColor(panelCloseBg()); cbg.setStroke(Math.max(2,(int)(1.5f*dm.density)),panelCloseStroke()); cbg.setCornerRadius(999f);
                     cx.setBackground(cbg);
-                    int csz=(int)(30*dm.density);
+                    int csz=(int)(13*dm.density);
                     android.widget.FrameLayout.LayoutParams clp =
                         new android.widget.FrameLayout.LayoutParams(csz,csz);
                     clp.gravity = android.view.Gravity.TOP|android.view.Gravity.END;
                     clp.topMargin=(int)(8*dm.density); clp.rightMargin=(int)(8*dm.density);
                     root.addView(cx, clp);
                     cx.setOnClickListener(v -> hideThirdPanel());
+                    addPanelNumber(root, dm, 3); addMinimizeButton(root, root, dm, 3, lp, wm, b -> { try{ if(thirdGeckoSession!=null) thirdGeckoSession.setActive(!b); }catch(Throwable ignored){} });
                     thirdNav=addPanelNav(root, () -> thirdGeckoSession, thirdGecko);
                     addGlowBorder(root, cornerR, false);
+                    root.lpRef = lp;
+                    root.geckoRef = () -> thirdGecko;
+                    root.navRef = () -> thirdNav;
                     thirdView = root; thirdLp = lp;
-                    wm.addView(root, lp);
+                    applyPanelRefresh(lp); wm.addView(root, lp);
                 }
                 thirdView.setVisibility(android.view.View.VISIBLE);
                 thirdPanelOn = true;
@@ -2163,7 +4759,7 @@ public class ServerService extends Service {
                     thirdImage.setVisibility(android.view.View.GONE);
                     try{ thirdVideo.stopPlayback(); }catch(Throwable ignored){}
                     thirdVideo.setVisibility(android.view.View.GONE);
-                    if(thirdGecko==null){ thirdGeckoSession=newPanelGeckoSession();
+                    if(thirdGecko==null){ thirdGeckoSession=newPanelGeckoSession("middle");
                         thirdGecko=makePanelGecko(thirdGeckoSession);
                         ((android.widget.FrameLayout)thirdView).addView(thirdGecko,3,
                             panelContentLp());
@@ -2207,6 +4803,678 @@ public class ServerService extends Service {
         JSONObject o = new JSONObject(); o.put("ok", true); o.put("panel3","shown");
         return o;
     }
+
+
+    // ---- Extra panels 4/5/6: lazy, off by default, session inactive when
+    // hidden so they cost no battery until switched on. Same design traits
+    // as Panel 3: rounded, close, corner resize, drag handle, website Gecko.
+    private final android.view.View[] extraView = new android.view.View[3];
+    private final org.mozilla.geckoview.GeckoView[] extraGecko =
+            new org.mozilla.geckoview.GeckoView[3];
+    private final org.mozilla.geckoview.GeckoSession[] extraSession =
+            new org.mozilla.geckoview.GeckoSession[3];
+    private final android.view.WindowManager.LayoutParams[] extraLp =
+            new android.view.WindowManager.LayoutParams[3];
+    private final android.view.View[] extraNav = new android.view.View[3];
+
+    void hideExtraPanel(int idx){
+        extraPanelOn[idx] = false;
+        setAnyPanelFocusable(extraView[idx], extraLp[idx], false);
+        pauseGeckoMedia(extraSession[idx]);
+        try{ if(extraView[idx]!=null){
+            android.widget.VideoView vv = (android.widget.VideoView)
+                    extraView[idx].findViewWithTag("extraVideo");
+            if(vv!=null) vv.stopPlayback();
+        }}catch(Throwable ignored){}
+        try{ if(extraView[idx]!=null)
+            extraView[idx].setVisibility(android.view.View.GONE); }
+        catch(Throwable ignored){}
+    }
+    void setExtraPanelOn(int idx, boolean on){
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try{
+                if(on){
+                    if(extraView[idx]!=null){
+                        extraView[idx].setVisibility(android.view.View.VISIBLE);
+                        extraPanelOn[idx] = true;
+                        if(extraSession[idx]!=null) extraSession[idx].setActive(true);
+                    } else {
+                        JSONObject req = new JSONObject();
+                        req.put("text", "Panel " + (idx+4)
+                            + "\n\nWebsite / text এখানে দেখানো হবে।");
+                        showExtraPanel(idx, req);
+                    }
+                } else hideExtraPanel(idx);
+            }catch(Throwable ignored){}
+        });
+    }
+    private JSONObject showExtraPanel(final int idx, JSONObject req) throws Exception {
+        final String text = req.optString("text", "");
+        final String imgB64 = req.optString("image_base64", "");
+        final String videoPath = req.optString("video_path", "");
+        final String pdfPath = req.optString("pdf_path", "");
+        String u = !req.optString("url", "").isEmpty()
+                ? req.optString("url", "") : req.optString("video_url", "");
+        if(u.isEmpty() && !pdfPath.isEmpty())
+            u = pdfPath.startsWith("file://") ? pdfPath : "file://" + pdfPath;
+        final String url = u;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try{
+                android.view.WindowManager wm = (android.view.WindowManager)
+                        getSystemService(WINDOW_SERVICE);
+                android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                if(extraView[idx]==null){
+                    final float cornerR = 28*dm.density;
+                    FocusPanelLayout root = new FocusPanelLayout(this);
+                    android.graphics.drawable.GradientDrawable bg =
+                            new android.graphics.drawable.GradientDrawable();
+                    bg.setColor(panelBg()); bg.setCornerRadius(cornerR);
+                    bg.setStroke(Math.max(1,(int)(0.5f*dm.density)), 0xFFD8DCE6);
+                    root.setBackground(bg);
+                    root.setOutlineProvider(new android.view.ViewOutlineProvider(){
+                        public void getOutline(android.view.View v, android.graphics.Outline o){
+                            o.setRoundRect(0,0,v.getWidth(),v.getHeight(),cornerR);
+                        }});
+                    // no root clipToOutline: it would clip CornerMaskView corners too
+                    android.widget.TextView tv = new android.widget.TextView(this);
+                    tv.setTextColor(panelFg()); tv.setTextSize(15);
+                    int pad = (int)(18*dm.density);
+                    tv.setPadding(pad,pad,pad,pad*2);
+                    tv.setTag("extraText");
+                    root.addView(tv, panelContentLp());
+                    android.widget.ImageView iv = new android.widget.ImageView(this);
+                    iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                    applyRoundedClip(iv,19.5f);
+                    iv.setBackgroundColor(panelBg());
+                    iv.setTag("extraImage");
+                    iv.setVisibility(android.view.View.GONE);
+                    root.addView(iv, panelContentLp());
+                    android.widget.VideoView vv = new android.widget.VideoView(this);
+                    applyRoundedClip(vv,19.5f);
+                    vv.setTag("extraVideo");
+                    vv.setVisibility(android.view.View.GONE);
+                    root.addView(vv, panelContentLp());
+                    extraSession[idx] = newPanelGeckoSession("panel"+(idx+4));
+                    extraGecko[idx] = makePanelGecko(extraSession[idx]);
+                    root.addView(extraGecko[idx], panelContentLp());
+                    final android.view.WindowManager.LayoutParams lp =
+                        new android.view.WindowManager.LayoutParams(
+                            (int)(dm.widthPixels*0.26), (int)(dm.heightPixels*0.62),
+                            android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                |android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                |android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                            android.graphics.PixelFormat.TRANSLUCENT);
+                    lp.softInputMode=android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+                    lp.gravity = android.view.Gravity.TOP|android.view.Gravity.START;
+                    lp.x = (int)(dm.widthPixels*(0.06+0.30*idx));
+                    lp.y = 150 + idx*90;
+                    android.view.View handle = new android.view.View(this);
+                    android.graphics.drawable.GradientDrawable hb =
+                            new android.graphics.drawable.GradientDrawable();
+                    hb.setColor(0x99D8DCE6); hb.setCornerRadius(999f);
+                    handle.setBackground(hb);
+                    android.widget.FrameLayout.LayoutParams hlp =
+                        new android.widget.FrameLayout.LayoutParams(
+                            (int)(44*dm.density),(int)(4*dm.density));
+                    hlp.gravity = android.view.Gravity.TOP|android.view.Gravity.CENTER_HORIZONTAL;
+                    hlp.topMargin = (int)(8*dm.density);
+                    root.addView(handle, hlp);
+                    android.view.View dragArea = new android.view.View(this);
+                    android.widget.FrameLayout.LayoutParams dlp =
+                        new android.widget.FrameLayout.LayoutParams(
+                            (int)(180*dm.density),(int)(36*dm.density));
+                    dlp.gravity = android.view.Gravity.TOP|android.view.Gravity.CENTER_HORIZONTAL;
+                    root.addView(dragArea, dlp);
+                    dragArea.setOnTouchListener(new android.view.View.OnTouchListener(){
+                        float sx,sy; int ox,oy;
+                        public boolean onTouch(android.view.View v, android.view.MotionEvent e){
+                            if(e.getAction()==android.view.MotionEvent.ACTION_DOWN){
+                                sx=e.getRawX(); sy=e.getRawY(); ox=lp.x; oy=lp.y; return true;
+                            } else if(e.getAction()==android.view.MotionEvent.ACTION_MOVE){
+                                lp.x=ox+(int)(e.getRawX()-sx);
+                                lp.y=Math.max(0,oy+(int)(e.getRawY()-sy));
+                                wm.updateViewLayout(root,lp); return true;
+                            } return true;
+                        }});
+                    addCornerResize(root, lp, wm, dm, null);
+                    android.widget.TextView cx = new android.widget.TextView(this);
+                    cx.setText(""); cx.setTextSize(10); cx.setTextColor(0xFFFFFFFF);
+                    cx.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); cx.setElevation(60f);
+                    cx.setGravity(android.view.Gravity.CENTER);
+                    android.graphics.drawable.GradientDrawable cbg =
+                            new android.graphics.drawable.GradientDrawable();
+                    cbg.setColor(panelCloseBg());
+                    cbg.setStroke(Math.max(2,(int)(1.5f*dm.density)),panelCloseStroke());
+                    cbg.setCornerRadius(999f);
+                    cx.setBackground(cbg);
+                    int csz=(int)(13*dm.density);
+                    android.widget.FrameLayout.LayoutParams clp =
+                        new android.widget.FrameLayout.LayoutParams(csz,csz);
+                    clp.gravity = android.view.Gravity.TOP|android.view.Gravity.END;
+                    clp.topMargin=(int)(8*dm.density); clp.rightMargin=(int)(8*dm.density);
+                    root.addView(cx, clp);
+                    cx.setOnClickListener(v -> hideExtraPanel(idx));
+                    addPanelNumber(root, dm, idx+4); addMinimizeButton(root, root, dm, idx+4, lp, wm, b -> { try{ if(extraSession[idx]!=null) extraSession[idx].setActive(!b); }catch(Throwable ignored){} });
+                    extraNav[idx]=addPanelNav(root, () -> extraSession[idx], extraGecko[idx]);
+                    addGlowBorder(root, cornerR, false);
+                    root.lpRef = lp;
+                    root.geckoRef = () -> extraGecko[idx];
+                    root.navRef = () -> extraNav[idx];
+                    extraView[idx] = root; extraLp[idx] = lp;
+                    applyPanelRefresh(lp); wm.addView(root, lp);
+                }
+                extraView[idx].setVisibility(android.view.View.VISIBLE);
+                extraPanelOn[idx] = true;
+                android.view.View tv = extraView[idx].findViewWithTag("extraText");
+                android.widget.ImageView iv = (android.widget.ImageView)
+                        extraView[idx].findViewWithTag("extraImage");
+                android.widget.VideoView vv = (android.widget.VideoView)
+                        extraView[idx].findViewWithTag("extraVideo");
+                if(tv!=null) tv.setVisibility(android.view.View.GONE);
+                if(iv!=null) iv.setVisibility(android.view.View.GONE);
+                if(vv!=null){ try{ vv.stopPlayback(); }catch(Throwable ignored){}
+                    vv.setVisibility(android.view.View.GONE); }
+                if(!url.isEmpty()){
+                    setPanelWebVisible(extraGecko[idx], true);
+                    extraSession[idx].setActive(true);
+                    extraSession[idx].loadUri(normalizePanelUrl(url));
+                } else if(!videoPath.isEmpty()){
+                    setPanelWebVisible(extraGecko[idx], false);
+                    try{ extraSession[idx].setActive(false); }catch(Throwable ignored){}
+                    if(vv!=null){
+                        vv.setVisibility(android.view.View.VISIBLE);
+                        vv.setVideoPath(videoPath);
+                        vv.setOnPreparedListener(mp -> { mp.setLooping(true); vv.start(); });
+                    }
+                } else if(!imgB64.isEmpty()){
+                    setPanelWebVisible(extraGecko[idx], false);
+                    try{ extraSession[idx].setActive(false); }catch(Throwable ignored){}
+                    if(iv!=null){
+                        byte[] ib = android.util.Base64.decode(imgB64,
+                                android.util.Base64.DEFAULT);
+                        iv.setImageBitmap(android.graphics.BitmapFactory
+                                .decodeByteArray(ib,0,ib.length));
+                        iv.setVisibility(android.view.View.VISIBLE);
+                    }
+                } else {
+                    setPanelWebVisible(extraGecko[idx], false);
+                    try{ extraSession[idx].setActive(false); }catch(Throwable ignored){}
+                    if(tv!=null){
+                        tv.setVisibility(android.view.View.VISIBLE);
+                        ((android.widget.TextView)tv).setText(text);
+                    }
+                }
+            }catch(Throwable t){ android.util.Log.e("ReflexPanel"+(idx+4),"failed",t); }
+        });
+        JSONObject o = new JSONObject(); o.put("ok", true);
+        o.put("panel"+(idx+4), "shown");
+        return o;
+    }
+
+    /** Desktop mode for a named panel: desktop UA + desktop viewport so
+     *  sites (Google Sheets/Slides) serve the small desktop editor instead
+     *  of the blank mobile viewer. Body: {panel, desktop:true, url?}.
+     *  Without url, reloads the current page. */
+    private JSONObject panelDesktop(JSONObject req) throws Exception {
+        String panel = req.optString("panel", "browser");
+        final org.mozilla.geckoview.GeckoSession sess =
+            panel.equals("left") ? panelGeckoSession
+            : panel.equals("middle") ? thirdGeckoSession
+            : panel.startsWith("panel") && panel.length()==6
+                && panel.charAt(5)>='4' && panel.charAt(5)<='6'
+                ? extraSession[panel.charAt(5)-'4']
+            : browserSession;
+        JSONObject o = new JSONObject();
+        if(sess==null){ o.put("ok",false);
+            o.put("error","panel session not open: "+panel); return o; }
+        final boolean desktop = req.optBoolean("desktop", true);
+        final String url = req.optString("url", "");
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try{
+                org.mozilla.geckoview.GeckoSessionSettings st = sess.getSettings();
+                st.setUserAgentMode(desktop
+                    ? org.mozilla.geckoview.GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                    : org.mozilla.geckoview.GeckoSessionSettings.USER_AGENT_MODE_MOBILE);
+                st.setViewportMode(desktop
+                    ? org.mozilla.geckoview.GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                    : org.mozilla.geckoview.GeckoSessionSettings.VIEWPORT_MODE_MOBILE);
+                sess.setActive(true);
+                if(!url.isEmpty()) sess.loadUri(normalizePanelUrl(url));
+                else sess.reload();
+            }catch(Throwable t){ android.util.Log.e("ReflexPanelDesktop","failed",t); }
+        });
+        o.put("ok", true); o.put("panel", panel); o.put("desktop", desktop);
+        return o;
+    }
+
+    /** Command typing without keyboard/focus: run JS in a named panel's
+     *  Gecko session (left|middle|browser). Body: {panel, js} raw, or
+     *  {panel, text} synthetic key events char by char, or
+     *  {panel, code} set Monaco model / textarea value. Fire-and-forget;
+     *  caller verifies visibly (screenshot). */
+    private JSONObject panelJs(JSONObject req) throws Exception {
+        String panel = req.optString("panel", "browser");
+        final org.mozilla.geckoview.GeckoSession sess =
+            panel.equals("left") ? panelGeckoSession
+            : panel.equals("middle") ? thirdGeckoSession
+            : panel.startsWith("panel") && panel.length()==6
+                && panel.charAt(5)>='4' && panel.charAt(5)<='6'
+                ? extraSession[panel.charAt(5)-'4']
+            : browserSession;
+        JSONObject o = new JSONObject();
+        if(sess==null){ o.put("ok",false);
+            o.put("error","panel session not open: "+panel); return o; }
+        String js = req.optString("js", "");
+        String text = req.optString("text", "");
+        String code = req.optString("code", "");
+        String paste = req.optString("paste", "");
+        if(js.isEmpty() && !paste.isEmpty() && panelPaste()){
+            // Set the real Android clipboard too, so any native paste
+            // path the page triggers reads the same text.
+            try{
+                ClipboardManager cm=(ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+                if(cm!=null) cm.setPrimaryClip(
+                    android.content.ClipData.newPlainText("reflex",paste));
+            }catch(Throwable ignored){}
+            panelPasteCount.incrementAndGet();
+            panelPasteLastAt = System.currentTimeMillis();
+            String pasteCell = req.optString("cell", "A1");
+            panelPasteLastCell = pasteCell;
+            // 10.71: select the target cell first (Name Box, else grid
+            // click) so paste lands with no manual pre-selection and
+            // no keyboard clipboard chip, then dispatch the real
+            // ClipboardEvent into the focused grid.
+            js = "(function(){var t=" + JSONObject.quote(paste) + ";"
+              + "var cell=" + JSONObject.quote(pasteCell) + ";"
+              + "function esc(s){return s.replace(/&/g,'&amp;')"
+              + ".replace(/</g,'&lt;').replace(/>/g,'&gt;');}"
+              + "var html='<table>'+t.split(/\\r?\\n/).map(function(r){"
+              + "return '<tr>'+r.split('\\t').map(function(c){"
+              + "return '<td>'+esc(c)+'</td>';}).join('')+'</tr>';"
+              + "}).join('')+'</table>';"
+              + "function selectCell(){"
+              + "var nb=document.querySelector('#t-name-box,"
+              + "input[aria-label=\"Name Box\"],.waffle-name-box input,"
+              + "input.waffle-name-box');"
+              + "if(nb){nb.focus();try{nb.select();}catch(e){}"
+              + "nb.value=cell;"
+              + "nb.dispatchEvent(new Event('input',{bubbles:true}));"
+              + "nb.dispatchEvent(new Event('change',{bubbles:true}));"
+              + "['keydown','keypress','keyup'].forEach(function(ty){"
+              + "nb.dispatchEvent(new KeyboardEvent(ty,{key:'Enter',"
+              + "code:'Enter',keyCode:13,which:13,bubbles:true,"
+              + "cancelable:true}));});"
+              + "try{nb.blur();}catch(e){}return;}"
+              + "var g=document.querySelector('.grid-container,canvas');"
+              + "if(g){var r=g.getBoundingClientRect();"
+              + "var m=cell.toUpperCase().match(/^([A-Z]+)([0-9]+)$/);"
+              + "var col=0;if(m){for(var i=0;i<m[1].length;i++)"
+              + "col=col*26+(m[1].charCodeAt(i)-64);col-=1;}"
+              + "var row=m?parseInt(m[2],10)-1:0;"
+              + "var x=r.left+46+col*100+50,y=r.top+21+row*21+10;"
+              + "['mousedown','mouseup','click'].forEach(function(ty){"
+              + "g.dispatchEvent(new MouseEvent(ty,{bubbles:true,"
+              + "cancelable:true,clientX:x,clientY:y,button:0}));});}}"
+              + "function pasteNow(){"
+              + "var dt;try{dt=new DataTransfer();}catch(e){dt=null;}"
+              + "if(dt){dt.setData('text/plain',t);"
+              + "dt.setData('text/html',html);"
+              + "var ev;try{ev=new ClipboardEvent('paste',"
+              + "{clipboardData:dt,bubbles:true,cancelable:true});}"
+              + "catch(e){ev=new Event('paste',"
+              + "{bubbles:true,cancelable:true});"
+              + "Object.defineProperty(ev,'clipboardData',{value:dt});}"
+              + "var tgt=document.querySelector('.grid-container')"
+              + "||document.activeElement||document.body;"
+              + "tgt.dispatchEvent(ev);"
+              + "if(!ev.defaultPrevented){document.dispatchEvent(ev);}"
+              + "}else{try{document.execCommand('insertText',false,t);}"
+              + "catch(e){}}"
+              + "['keydown','keyup'].forEach(function(ty){"
+              + "(document.activeElement||document.body).dispatchEvent("
+              + "new KeyboardEvent(ty,{key:'v',code:'KeyV',keyCode:86,"
+              + "which:86,ctrlKey:true,bubbles:true,cancelable:true}));});"
+              + "}"
+              + "function typeRows(){"
+              + "if(!document.querySelector('#t-name-box,.grid-container'))return;"
+              + "selectCell();"
+              + "function key(k,code,kc){['keydown','keypress','keyup']"
+              + ".forEach(function(ty){(document.activeElement||document.body)"
+              + ".dispatchEvent(new KeyboardEvent(ty,{key:k,code:code,"
+              + "keyCode:kc,which:kc,bubbles:true,cancelable:true}));});}"
+              + "function typeText(str){for(var i=0;i<str.length;i++){"
+              + "var ch=str[i];key(ch,ch===' '?'Space':"
+              + "('Key'+ch.toUpperCase()),ch===' '?32:"
+              + "ch.toUpperCase().charCodeAt(0));"
+              + "var a=document.activeElement;"
+              + "if(a&&(a.tagName==='TEXTAREA'||a.isContentEditable))"
+              + "try{document.execCommand('insertText',false,ch);}"
+              + "catch(e){}}}"
+              + "var rows=t.replace(/\\r/g,'').split('\\n');"
+              + "if(rows.length&&rows[rows.length-1]==='')rows.pop();"
+              + "var delay=0;rows.forEach(function(row){"
+              + "var cells=row.split('\\t');"
+              + "cells.forEach(function(cellText,ci){"
+              + "setTimeout(function(){typeText(cellText);"
+              + "if(ci<cells.length-1)key('Tab','Tab',9);"
+              + "else key('Enter','Enter',13);},delay);"
+              + "delay+=70;});});}"
+              + "selectCell();setTimeout(pasteNow,420);"
+              // 10.79: typeRows only if paste did NOT land (it used
+              // to run unconditionally and could double-write).
+              + "setTimeout(function(){var first=t.split('\\t')[0]"
+              + ".split('\\n')[0].trim().slice(0,24);"
+              + "var fb=document.querySelector('#t-formula-bar-input,"
+              + ".cell-input');var seen=(fb&&(fb.value||fb.textContent)"
+              + ".indexOf(first)>=0)||(document.body&&document.body"
+              + ".innerText.indexOf(first)>=0);"
+              + "if(!seen)typeRows();},1100);})()";
+        }
+        if(js.isEmpty() && !code.isEmpty()){
+            js = "(function(){var code="+JSONObject.quote(code)+";"
+              + "try{if(window.monaco&&monaco.editor"
+              + "&&monaco.editor.getModels().length){"
+              + "monaco.editor.getModels()[0].setValue(code);return;}}catch(e){}"
+              + "var ta=document.querySelector('textarea.inputarea,textarea');"
+              + "if(ta){ta.focus();try{document.execCommand('selectAll');"
+              + "document.execCommand('insertText',false,code);}catch(e){"
+              + "ta.value=code;ta.dispatchEvent(new Event('input',{bubbles:true}));}}"
+              + "})()";
+        } else if(js.isEmpty() && !text.isEmpty()){
+            js = "(function(){var t="+JSONObject.quote(text)+";"
+              + "var el=document.activeElement||document.body;"
+              + "if(el&&el.focus)try{el.focus();}catch(e){}"
+              + "for(var i=0;i<t.length;i++){var ch=t[i];"
+              + "var kc=ch===' '?32:ch.toUpperCase().charCodeAt(0);"
+              + "var code2=ch===' '?'Space':('Key'+ch.toUpperCase());"
+              + "['keydown','keypress','keyup'].forEach(function(type){"
+              + "var e=new KeyboardEvent(type,{key:ch,code:code2,"
+              + "keyCode:kc,which:kc,bubbles:true,cancelable:true});"
+              + "(document.activeElement||document.body).dispatchEvent(e);});"
+              + "var a=document.activeElement;"
+              + "if(a&&(a.tagName==='TEXTAREA'||a.isContentEditable)"
+              + "&&!(a.className&&String(a.className).indexOf('inputarea')>=0)){"
+              + "try{document.execCommand('insertText',false,ch);}catch(e){}}"
+              + "}})()";
+        }
+        if(js.isEmpty()){ o.put("ok",false);
+            o.put("error","need js, text or code"); return o; }
+        final String uri = "javascript:void(" + js + ")";
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try{ sess.loadUri(uri); }catch(Throwable ignored){}
+        });
+        o.put("ok", true); o.put("panel", panel); o.put("queued", true);
+        return o;
+    }
+
+    // ---- 10.55: six independent panel agents ----
+    // Each panel (1..6) owns its GeckoSession, its own single-thread
+    // command queue and its own focus state, so six agents work truly
+    // simultaneously: a command for one panel never waits on, steals
+    // focus from, or garbles typing in another. Agent typing runs as
+    // in-page JS on that panel's session only (no shared keyboard).
+    static final String[] PANEL_AGENT_NAMES =
+        {"left","browser","middle","panel4","panel5","panel6"};
+    static int panelAgentIndex(String panel){
+        if(panel==null) return -1;
+        switch(panel.trim().toLowerCase()){
+            case "1": case "panel1": case "left": case "study": return 0;
+            case "2": case "panel2": case "browser": return 1;
+            case "3": case "panel3": case "middle": return 2;
+            case "4": case "panel4": return 3;
+            case "5": case "panel5": return 4;
+            case "6": case "panel6": return 5;
+            default: return -1;
+        }
+    }
+    private org.mozilla.geckoview.GeckoSession panelSessionFor(int idx){
+        switch(idx){
+            case 0: return panelGeckoSession;
+            case 1: return browserSession;
+            case 2: return thirdGeckoSession;
+            default: return extraSession[idx-3];
+        }
+    }
+    private android.view.View panelViewFor(int idx){
+        switch(idx){
+            case 0: return panelView;
+            case 1: return browserView;
+            case 2: return thirdView;
+            default: return extraView[idx-3];
+        }
+    }
+    private android.view.WindowManager.LayoutParams panelLpFor(int idx){
+        switch(idx){
+            case 0: return panelLp;
+            case 1: return browserLp;
+            case 2: return thirdLp;
+            default: return extraLp[idx-3];
+        }
+    }
+    static class PanelAgent {
+        final int idx;
+        final java.util.concurrent.ExecutorService exec =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t=new Thread(r,"panel-agent-"+(0)); t.setDaemon(true);
+                return t; });
+        final java.util.concurrent.atomic.AtomicInteger queued =
+            new java.util.concurrent.atomic.AtomicInteger();
+        volatile String lastAction="", lastResult="";
+        volatile long lastAt=0;
+        PanelAgent(int idx){ this.idx=idx; }
+    }
+    private final PanelAgent[] panelAgents = new PanelAgent[6];
+    private PanelAgent agentFor(int idx){
+        if(panelAgents[idx]==null) panelAgents[idx]=new PanelAgent(idx);
+        return panelAgents[idx];
+    }
+    private JSONObject panelAgentStatus(int idx) throws Exception {
+        JSONObject o=new JSONObject();
+        o.put("panel",idx+1); o.put("name",PANEL_AGENT_NAMES[idx]);
+        org.mozilla.geckoview.GeckoSession sess=panelSessionFor(idx);
+        o.put("session_open",sess!=null && sess.isOpen());
+        android.view.WindowManager.LayoutParams lp=panelLpFor(idx);
+        o.put("focusable",lp!=null && (lp.flags
+            & android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)==0);
+        o.put("visible",panelViewFor(idx)!=null
+            && panelViewFor(idx).getVisibility()==android.view.View.VISIBLE);
+        PanelAgent a=agentFor(idx);
+        o.put("queued",a.queued.get());
+        o.put("last_action",a.lastAction); o.put("last_result",a.lastResult);
+        o.put("url",panelLastUrl.getOrDefault(PANEL_AGENT_NAMES[idx],""));
+        o.put("title",panelLastTitle.getOrDefault(PANEL_AGENT_NAMES[idx],""));
+        return o;
+    }
+    private JSONObject runPanelAgentCommand(int idx, JSONObject req)
+            throws Exception {
+        String action=req.optString("action","open");
+        JSONObject o=new JSONObject();
+        o.put("panel",idx+1); o.put("name",PANEL_AGENT_NAMES[idx]);
+        o.put("action",action);
+        String name=PANEL_AGENT_NAMES[idx];
+        switch(action){
+            case "open": {
+                JSONObject r=new JSONObject(req.toString());
+                if(idx==0) return mergeAgent(o,showPanel(r));
+                if(idx==1){ String u=r.optString("url","");
+                    showBrowserPanel(u.isEmpty()?DEFAULT_BROWSER_URL:u,
+                        r.optBoolean("sound",true),-1);
+                    o.put("ok",true); return o; }
+                if(idx==2) return mergeAgent(o,showThirdPanel(r));
+                return mergeAgent(o,showExtraPanel(idx-3,r));
+            }
+            case "js": case "code": {
+                JSONObject r=new JSONObject(req.toString());
+                r.put("panel",name); return mergeAgent(o,panelJs(r));
+            }
+            case "type": {
+                // Tick-tick typing inside THIS panel's page only.
+                String text=req.optString("text","");
+                int interval=Math.max(0,req.optInt("interval_ms",30));
+                String js="(function(){var t="+JSONObject.quote(text)+";"
+                  +"var iv="+interval+";var i=0;"
+                  +"function ins(ch){var a=document.activeElement;"
+                  +"var kc=ch===' '?32:ch.toUpperCase().charCodeAt(0);"
+                  +"var cd=ch===' '?'Space':('Key'+ch.toUpperCase());"
+                  +"['keydown','keypress','keyup'].forEach(function(ty){"
+                  +"(a||document.body).dispatchEvent(new KeyboardEvent(ty,"
+                  +"{key:ch,code:cd,keyCode:kc,which:kc,bubbles:true,"
+                  +"cancelable:true}));});"
+                  +"if(a&&(a.tagName==='TEXTAREA'||a.tagName==='INPUT'"
+                  +"||a.isContentEditable)"
+                  +"&&!(a.className&&String(a.className)"
+                  +".indexOf('inputarea')>=0))"
+                  +"try{document.execCommand('insertText',false,ch);}"
+                  +"catch(e){}}"
+                  +"function step(){if(i>=t.length)return;ins(t[i++]);"
+                  +"if(iv>0)setTimeout(step,iv);else step();}step();})()";
+                JSONObject r=new JSONObject();
+                r.put("panel",name); r.put("js",js);
+                JSONObject res=mergeAgent(o,panelJs(r));
+                res.put("typing_chars",text.length());
+                res.put("interval_ms",interval);
+                return res;
+            }
+            case "paste": {
+                // 10.69: bulk paste into THIS panel (Sheets TSV etc).
+                JSONObject r=new JSONObject();
+                r.put("panel",name);
+                r.put("paste",req.optString("text",
+                    req.optString("paste","")));
+                r.put("cell",req.optString("cell","A1"));
+                JSONObject res=mergeAgent(o,panelJs(r));
+                res.put("paste_chars",r.optString("paste").length());
+                return res;
+            }
+            case "desktop": {
+                JSONObject r=new JSONObject(req.toString());
+                r.put("panel",name); return mergeAgent(o,panelDesktop(r));
+            }
+            case "text": {
+                JSONObject r=new JSONObject(req.toString());
+                r.put("panel",name); return mergeAgent(o,panelPageText(r));
+            }
+            case "scroll": {
+                int dy=req.optInt("dy",600);
+                JSONObject r=new JSONObject(); r.put("panel",name);
+                r.put("js","window.scrollBy(0,"+dy+")");
+                return mergeAgent(o,panelJs(r));
+            }
+            case "focus": {
+                boolean f=req.optBoolean("focus",true);
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                    .post(() -> {
+                        if(idx==1) setBrowserFocusable(f);
+                        else setAnyPanelFocusable(panelViewFor(idx),
+                            panelLpFor(idx),f);
+                        org.mozilla.geckoview.GeckoSession s=
+                            panelSessionFor(idx);
+                        if(s!=null) try{ s.setActive(true); }
+                            catch(Throwable ignored){}
+                    });
+                o.put("ok",true); o.put("focus",f); return o;
+            }
+            case "reload": case "back": case "forward": {
+                org.mozilla.geckoview.GeckoSession s=panelSessionFor(idx);
+                if(s==null){ o.put("ok",false);
+                    o.put("error","panel not open"); return o; }
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                    .post(() -> { try{
+                        s.setActive(true);
+                        if(action.equals("reload")) s.reload();
+                        else if(action.equals("back")) s.goBack();
+                        else s.goForward();
+                    }catch(Throwable ignored){} });
+                o.put("ok",true); return o;
+            }
+            case "layout": {
+                JSONObject r=new JSONObject(req.toString());
+                r.put("panel",name); return mergeAgent(o,panelLayout(r));
+            }
+            case "status": return mergeAgent(o,panelAgentStatus(idx));
+            default:
+                o.put("ok",false); o.put("error","unknown action: "+action);
+                return o;
+        }
+    }
+    private JSONObject mergeAgent(JSONObject base, JSONObject res)
+            throws Exception {
+        if(res!=null){
+            java.util.Iterator<String> it=res.keys();
+            while(it.hasNext()){ String k=it.next();
+                if(!base.has(k)) base.put(k,res.opt(k)); }
+        }
+        if(!base.has("ok")) base.put("ok",true);
+        return base;
+    }
+    private java.util.concurrent.Future<JSONObject> submitPanelAgent(
+            int idx, JSONObject req){
+        PanelAgent a=agentFor(idx);
+        a.queued.incrementAndGet();
+        return a.exec.submit(() -> {
+            try{
+                JSONObject res=runPanelAgentCommand(idx,req);
+                a.lastAction=req.optString("action","open");
+                a.lastResult=res.optBoolean("ok",false)?"ok"
+                    :res.optString("error","error");
+                a.lastAt=System.currentTimeMillis();
+                return res;
+            } finally { a.queued.decrementAndGet(); }
+        });
+    }
+    /** POST /panel_agent {panel:1..6|name, action, ...} one agent. */
+    private JSONObject panelAgent(JSONObject req) throws Exception {
+        int idx=panelAgentIndex(req.optString("panel",""));
+        JSONObject o=new JSONObject();
+        if(idx<0){ o.put("ok",false);
+            o.put("error","panel must be 1-6"); return o; }
+        if(req.optBoolean("async",false)){
+            submitPanelAgent(idx,req);
+            o.put("ok",true); o.put("panel",idx+1); o.put("queued",true);
+            return o;
+        }
+        return submitPanelAgent(idx,req)
+            .get(35,java.util.concurrent.TimeUnit.SECONDS);
+    }
+    /** GET /panel_agents status; POST {commands:[...]} runs every
+     *  command on its own panel agent in parallel and waits for all. */
+    private JSONObject panelAgents(JSONObject req) throws Exception {
+        JSONObject o=new JSONObject();
+        org.json.JSONArray cmds=req==null?null:req.optJSONArray("commands");
+        if(cmds==null || cmds.length()==0){
+            org.json.JSONArray arr=new org.json.JSONArray();
+            for(int i=0;i<6;i++) arr.put(panelAgentStatus(i));
+            o.put("ok",true); o.put("agents",arr); return o;
+        }
+        java.util.List<java.util.concurrent.Future<JSONObject>> futs=
+            new java.util.ArrayList<>();
+        for(int i=0;i<cmds.length();i++){
+            JSONObject c=cmds.optJSONObject(i);
+            int idx=c==null?-1:panelAgentIndex(c.optString("panel",""));
+            if(idx<0){
+                final JSONObject bad=new JSONObject();
+                bad.put("ok",false); bad.put("error","panel must be 1-6");
+                futs.add(java.util.concurrent.CompletableFuture
+                    .completedFuture(bad));
+            } else futs.add(submitPanelAgent(idx,c));
+        }
+        org.json.JSONArray results=new org.json.JSONArray();
+        boolean allOk=true;
+        for(java.util.concurrent.Future<JSONObject> f: futs){
+            JSONObject r;
+            try{ r=f.get(35,java.util.concurrent.TimeUnit.SECONDS); }
+            catch(Exception e){ r=new JSONObject();
+                r.put("ok",false); r.put("error",String.valueOf(e)); }
+            if(!r.optBoolean("ok",false)) allOk=false;
+            results.put(r);
+        }
+        o.put("ok",allOk); o.put("parallel",true);
+        o.put("results",results);
+        return o;
+    }
+
     private boolean isBrowserChromeTouch(android.view.MotionEvent e,
             android.util.DisplayMetrics dm){
         try{
@@ -2214,7 +5482,7 @@ public class ServerService extends Service {
             float x=e.getX(), y=e.getY();
             int w=browserView.getWidth(), h=browserView.getHeight();
             if(w<=0||h<=0) return false;
-            float g=92*dm.density; // corner grip zone (84dp grip + slack)
+            float g=52*dm.density; // corner grip zone (84dp grip + slack)
             boolean corner=(x<g||x>w-g)&&(y<g||y>h-g);
             boolean top=y<50*dm.density;
             boolean nav=y>h-72*dm.density && Math.abs(x-w/2f)<80*dm.density;
@@ -2222,12 +5490,17 @@ public class ServerService extends Service {
         }catch(Throwable ignored){ return false; }
     }
     private void showBrowserPanel(final String url, final boolean sound, final int yOff){
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                .post(() -> showBrowserPanel(url, sound, yOff));
+            return;
+        }
         try{
             android.view.WindowManager wm=(android.view.WindowManager)getSystemService(WINDOW_SERVICE);
             if(browserView==null){
                 ensureBrowserRuntime();
                 android.util.DisplayMetrics dm=getResources().getDisplayMetrics();
-                final float cornerR=28*dm.density;
+                final float cornerR = 28*dm.density;
                 // Wrapper fills the overlay window; root keeps a FIXED layout size
                 // forever and is only scale-transformed on resize, so GeckoView
                 // is never relaid out / viewport never changes (that paused YouTube).
@@ -2245,8 +5518,11 @@ public class ServerService extends Service {
                     // 2026-12-18). Catch it in dispatch instead.
                     public boolean dispatchTouchEvent(android.view.MotionEvent e){
                         try{
-                            if(e.getAction()==android.view.MotionEvent.ACTION_DOWN)
+                            if(e.getAction()==android.view.MotionEvent.ACTION_DOWN){
                                 showNavTemporarily(browserNav);
+                                if(browserSession!=null)
+                                    activateOnlyPanel(browserSession);
+                            }
                             if(e.getAction()==android.view.MotionEvent.ACTION_OUTSIDE){
                                 setBrowserFocusable(false);
                                 if(browserGecko!=null) browserGecko.clearFocus();
@@ -2261,8 +5537,11 @@ public class ServerService extends Service {
                             } else if(e.getAction()==android.view.MotionEvent.ACTION_DOWN
                                     && isBrowserChromeTouch(e, dm)){
                                 // Corner grips / drag / nav / close: never
-                                // consume or toggle focus, or resize drags
-                                // die as a re-dispatched tap (the user 2026-12-19).
+                                // consume, or resize drags die as a
+                                // re-dispatched tap (the user 2026-12-19). Still
+                                // take focus: top search bars are in this
+                                // strip and need IME focus for keyboard.
+                                setBrowserFocusable(true);
                                 return false;
                             } else if(e.getAction()==android.view.MotionEvent.ACTION_DOWN
                                     && browserLp!=null
@@ -2289,16 +5568,10 @@ public class ServerService extends Service {
                                         dispatchTouchEvent(d);
                                         dispatchTouchEvent(u);
                                         d.recycle(); u.recycle();
-                                        postDelayed(() -> {
-                                            try{
-                                                android.view.inputmethod.InputMethodManager imm=
-                                                    (android.view.inputmethod.InputMethodManager)
-                                                    getSystemService(INPUT_METHOD_SERVICE);
-                                                if(imm!=null && browserGecko!=null)
-                                                    imm.showSoftInput(browserGecko,
-                                                        android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-                                            }catch(Throwable ignored){}
-                                        }, 350);
+                            // No explicit showSoftInput: Gecko raises the
+                            // keyboard only when an editable element is
+                            // focused (search/input), not on any tap
+                            // (the user 2026-12-20).
                                     }catch(Throwable ignored){}
                                 }, 180);
                                 return true;
@@ -2312,28 +5585,30 @@ public class ServerService extends Service {
                     }
                 };
                 wrap.setBackgroundColor(0x00000000);
-                android.widget.FrameLayout root=new android.widget.FrameLayout(this);
+                FocusPanelLayout root=new FocusPanelLayout(this);
                 android.graphics.drawable.GradientDrawable bbg=
                     new android.graphics.drawable.GradientDrawable();
                 bbg.setColor(panelBg()); bbg.setCornerRadius(cornerR);
-                bbg.setStroke(Math.max(2,(int)(1.5f*dm.density)), 0xFFD8DCE6);
+                bbg.setStroke(Math.max(1,(int)(0.5f*dm.density)), 0xFFD8DCE6);
                 root.setBackground(bbg);
                 root.setOutlineProvider(new android.view.ViewOutlineProvider(){
                     public void getOutline(android.view.View v,android.graphics.Outline o){
                         o.setRoundRect(0,0,v.getWidth(),v.getHeight(),cornerR);
                     }});
-                root.setClipToOutline(true);
+                // no root clipToOutline: it would clip CornerMaskView corners too
                 browserRootW=(int)(dm.widthPixels*0.56);
                 browserRootH=(int)(dm.heightPixels*0.94);
                 android.widget.FrameLayout.LayoutParams rootLp=
                     new android.widget.FrameLayout.LayoutParams(browserRootW,browserRootH);
                 rootLp.gravity=android.view.Gravity.TOP|android.view.Gravity.START;
                 wrap.addView(root,rootLp);
+                browserRootView=root;
+                root.geckoRef = () -> browserGecko;
                 root.setPivotX(0f); root.setPivotY(0f);
                 android.widget.LinearLayout content=new android.widget.LinearLayout(this);
                 content.setOrientation(android.widget.LinearLayout.VERTICAL);
-                // inset content so white rounded frame is visible around Gecko surface
-                int inset=(int)(6*dm.density);
+                // very slim 4dp inset inside 28dp rounded root (see panelContentLp)
+                int inset=(int)(8.5f*dm.density);
                 android.widget.FrameLayout.LayoutParams contentLp=
                     new android.widget.FrameLayout.LayoutParams(-1,-1);
                 contentLp.setMargins(inset,inset,inset,inset);
@@ -2349,12 +5624,10 @@ public class ServerService extends Service {
                 bar.addView(browserUrlBar,new android.widget.LinearLayout.LayoutParams(0,android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,1f));
                 // full view: no URL bar visible (bar object kept only for delegate updates)
                 browserGecko=new org.mozilla.geckoview.GeckoView(this);
-                final float geckoR=24*dm.density;
-                browserGecko.setOutlineProvider(new android.view.ViewOutlineProvider(){
-                    public void getOutline(android.view.View v,android.graphics.Outline o){
-                        o.setRoundRect(0,0,v.getWidth(),v.getHeight(),geckoR);
-                    }});
-                browserGecko.setClipToOutline(true);
+                try{ browserGecko.setViewBackend(
+                    org.mozilla.geckoview.GeckoView.BACKEND_TEXTURE_VIEW); }
+                catch(Throwable ignored){}
+                applyRoundedClip(browserGecko,19.5f);
                 content.addView(browserGecko,new android.widget.LinearLayout.LayoutParams(
                     android.widget.LinearLayout.LayoutParams.MATCH_PARENT,0,1f));
                 browserSession=new org.mozilla.geckoview.GeckoSession();
@@ -2445,18 +5718,19 @@ public class ServerService extends Service {
                 addBrowserCornerResize(root, wrap, lp, wm, dm);
                 // manual close (top-right circle, same as study panel)
                 android.widget.TextView cx=new android.widget.TextView(this);
-                cx.setText("\u2715"); cx.setTextSize(13); cx.setTextColor(panelFg()); cx.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); cx.setElevation(30f);
+                cx.setText(""); cx.setTextSize(10); cx.setTextColor(0xFFFFFFFF); cx.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); cx.setElevation(60f);
                 cx.setGravity(android.view.Gravity.CENTER);
                 android.graphics.drawable.GradientDrawable cbg=
                     new android.graphics.drawable.GradientDrawable();
                 cbg.setColor(panelCloseBg()); cbg.setStroke(Math.max(2,(int)(1.5f*dm.density)),panelCloseStroke()); cbg.setCornerRadius(999f);
                 cx.setBackground(cbg);
-                int csz=(int)(30*dm.density);
+                int csz=(int)(13*dm.density);
                 android.widget.FrameLayout.LayoutParams clp=new android.widget.FrameLayout.LayoutParams(csz,csz);
                 clp.gravity=android.view.Gravity.TOP|android.view.Gravity.END;
                 clp.topMargin=(int)(8*dm.density); clp.rightMargin=(int)(8*dm.density);
-                root.addView(cx,clp);
+                wrap.addView(cx,clp); // window-level: unscaled, same 13dp as other panels
                 cx.setOnClickListener(v->hideBrowserPanel());
+                addPanelNumber(wrap, dm, 2); addMinimizeButton(wrap, wrap, dm, 2, lp, wm, b -> { try{ if(browserSession!=null) browserSession.setActive(!b); }catch(Throwable ignored){} });
                 // back / forward, bottom middle, small transparent like video controls
                 final android.widget.LinearLayout nav=new android.widget.LinearLayout(this);
                 nav.setOrientation(android.widget.LinearLayout.HORIZONTAL);
@@ -2484,7 +5758,7 @@ public class ServerService extends Service {
                 bindPanelNav(browserGecko, nav);
                 addGlowBorder(root, cornerR, false);
                 browserView=wrap; browserLp=lp;
-                wm.addView(wrap,lp);
+                applyPanelRefresh(lp); wm.addView(wrap,lp);
             }
             // stable position on the right
             try{
@@ -2492,6 +5766,7 @@ public class ServerService extends Service {
                 if(browserLp!=null){
                     browserLp.x=Math.max(0,dm2.widthPixels-browserLp.width-12);
                     if(browserLp.y<0) browserLp.y=120;
+                    applyBrowserScale();
                     ((android.view.WindowManager)getSystemService(WINDOW_SERVICE))
                         .updateViewLayout(browserView,browserLp);
                 }
@@ -2505,7 +5780,9 @@ public class ServerService extends Service {
             if(browserUrlBar!=null) browserUrlBar.setText(url);
             if(browserSession!=null && !browserSession.isOpen()) browserSession.open(browserRuntime);
             if(browserSession!=null){ browserSession.setActive(true); browserSession.loadUri(url); }
+            browserPanelError = "";
         }catch(Throwable t){
+            browserPanelError = String.valueOf(t);
             android.util.Log.e("ReflexBrowser","browser panel failed",t);
         }
     }
@@ -2529,21 +5806,21 @@ public class ServerService extends Service {
                 android.view.WindowManager wm = (android.view.WindowManager)
                         getSystemService(WINDOW_SERVICE);
                 if (panelView == null) {
-                    android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+                    FocusPanelLayout root = new FocusPanelLayout(this);
                     final float cornerR = 28*getResources().getDisplayMetrics().density;
                     android.graphics.drawable.GradientDrawable bg =
                             new android.graphics.drawable.GradientDrawable();
                     bg.setColor(panelBg()); bg.setCornerRadius(cornerR);
-                    bg.setStroke(Math.max(2,(int)(1.5f*getResources().getDisplayMetrics().density)), 0xFFD8DCE6);
+                    bg.setStroke(Math.max(1,(int)(0.5f*getResources().getDisplayMetrics().density)), 0xFFD8DCE6);
                     root.setBackground(bg);
                     root.setOutlineProvider(new android.view.ViewOutlineProvider(){
                         public void getOutline(android.view.View v, android.graphics.Outline o){
                             o.setRoundRect(0,0,v.getWidth(),v.getHeight(),cornerR);
                         }});
-                    root.setClipToOutline(true);
+                    // no root clipToOutline: it would clip CornerMaskView corners too
                     android.widget.ScrollView sv = new android.widget.ScrollView(this);
                     panelScroll = sv;
-                    applyRoundedClip(sv,24f);
+                    applyRoundedClip(sv,19.5f);
                     panelText = new android.widget.TextView(this);
                     panelText.setTextColor(panelFg());
                     panelText.setTextSize(15);
@@ -2553,7 +5830,7 @@ public class ServerService extends Service {
                     root.addView(sv, panelContentLp());
                     panelImage = new android.widget.ImageView(this);
                     panelImage.setScaleType(android.widget.ImageView.ScaleType.MATRIX);
-                    applyRoundedClip(panelImage,24f);
+                    applyRoundedClip(panelImage,19.5f);
                     panelImage.setBackgroundColor(panelBg());
                     panelImage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or2,ob) -> {
                         // Resize preserves zoom factor + centre + pan.
@@ -2598,12 +5875,12 @@ public class ServerService extends Service {
                     panelImage.setVisibility(android.view.View.GONE);
                     root.addView(panelImage, panelContentLp());
                     panelVideo = new android.widget.VideoView(this);
-                    applyRoundedClip(panelVideo,24f);
+                    applyRoundedClip(panelVideo,19.5f);
                     try{ panelVideo.setAudioFocusRequest(android.media.AudioManager.AUDIOFOCUS_NONE); }catch(Throwable ignored){}
                     panelVideo.setOnClickListener(v -> showPanelControls());
                     panelVideo.setVisibility(android.view.View.GONE);
                     root.addView(panelVideo, panelContentLp());
-                    panelGeckoSession = newPanelGeckoSession();
+                    panelGeckoSession = newPanelGeckoSession("left");
                     panelGecko = makePanelGecko(panelGeckoSession);
                     root.addView(panelGecko, panelContentLp());
                     android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
@@ -2611,8 +5888,11 @@ public class ServerService extends Service {
                         new android.view.WindowManager.LayoutParams(
                             (int)(dm.widthPixels*0.34), (int)(dm.heightPixels*0.92),
                             android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                |android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                |android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                             android.graphics.PixelFormat.TRANSLUCENT);
+                    lp.softInputMode=android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
                     lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
                     lp.x = 12; lp.y = 40;
                     // drag handle (top bar)
@@ -2659,22 +5939,32 @@ public class ServerService extends Service {
                     // four-corner resize
                     addCornerResize(root, lp, wm, dm, this::fitPanelVideo);
                     android.widget.TextView cx = new android.widget.TextView(this);
-                    cx.setText("✕"); cx.setTextSize(13); cx.setTextColor(panelFg()); cx.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); cx.setElevation(30f);
+                    cx.setText(""); cx.setTextSize(10); cx.setTextColor(0xFFFFFFFF); cx.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); cx.setElevation(60f);
                     cx.setGravity(android.view.Gravity.CENTER);
                     android.graphics.drawable.GradientDrawable cbg =
                             new android.graphics.drawable.GradientDrawable();
                     cbg.setColor(panelCloseBg()); cbg.setStroke(Math.max(2,(int)(1.5f*dm.density)),panelCloseStroke()); cbg.setCornerRadius(999f);
                     cx.setBackground(cbg);
-                    int csz=(int)(30*dm.density);
+                    int csz=(int)(13*dm.density);
                     android.widget.FrameLayout.LayoutParams clp =
                         new android.widget.FrameLayout.LayoutParams(csz,csz);
                     clp.gravity = android.view.Gravity.TOP|android.view.Gravity.END;
                     clp.topMargin=(int)(8*dm.density); clp.rightMargin=(int)(8*dm.density);
                     root.addView(cx, clp);
                     cx.setOnClickListener(v -> {
+                        // close stops media before the view goes away
+                        panelKeepPlaying=false; panelHandler.removeCallbacks(panelKeepPlayingTick);
+                        try{ if(panelVideo!=null) panelVideo.stopPlayback(); }catch(Throwable ignored){}
+                        try{ if(panelWeb!=null){ panelWeb.loadUrl("about:blank"); panelWeb.onPause(); } }catch(Throwable ignored){}
+                        pauseGeckoMedia(panelGeckoSession);
                         try { wm.removeView(root); } catch (Throwable ignored) {}
                         studyPanelOn=false;
-                        panelKeepPlaying=false; panelHandler.removeCallbacks(panelKeepPlayingTick); panelView=null; panelText=null; panelImage=null; panelVideo=null; panelWeb=null; panelGecko=null; try{if(panelGeckoSession!=null)panelGeckoSession.close();}catch(Throwable ignored){} panelGeckoSession=null;
+                        panelView=null; panelText=null; panelImage=null; panelVideo=null; panelWeb=null; panelGecko=null; try{if(panelGeckoSession!=null)panelGeckoSession.close();}catch(Throwable ignored){} panelGeckoSession=null;
+                    });
+                    addPanelNumber(root, dm, 1); addMinimizeButton(root, root, dm, 1, lp, wm, b -> {
+                        try{ if(panelGeckoSession!=null)
+                            panelGeckoSession.setActive(!b); }
+                        catch(Throwable ignored){}
                     });
                     panelNav=addPanelNav(root, () -> panelGeckoSession, panelGecko);
                     panelPlayBtn = new android.widget.TextView(this);
@@ -2710,8 +6000,11 @@ public class ServerService extends Service {
                         panelMuteBtn.setText(panelMuted?"✕":"♪");
                     });
                     addGlowBorder(root, cornerR, false);
+                    root.lpRef = lp;
+                    root.geckoRef = () -> panelGecko;
+                    root.navRef = () -> panelNav;
                     panelView = root; panelLp = lp;
-                    wm.addView(root, lp);
+                    applyPanelRefresh(lp); wm.addView(root, lp);
                 }
                 if (panelView != null)
                     panelView.setVisibility(android.view.View.VISIBLE);
@@ -2730,7 +6023,7 @@ public class ServerService extends Service {
                         panelVideo.stopPlayback(); panelVideo.setVisibility(android.view.View.GONE);
                         if(panelPlayBtn!=null)panelPlayBtn.setVisibility(android.view.View.GONE);
                         if(panelMuteBtn!=null)panelMuteBtn.setVisibility(android.view.View.GONE);
-                        if(panelGecko==null){ panelGeckoSession=newPanelGeckoSession();
+                        if(panelGecko==null){ panelGeckoSession=newPanelGeckoSession("left");
                             panelGecko=makePanelGecko(panelGeckoSession);
                             ((android.widget.FrameLayout)panelView).addView(panelGecko,3,
                                 panelContentLp());
@@ -2814,12 +6107,24 @@ public class ServerService extends Service {
                 if (PanelActivity.instance != null) PanelActivity.instance.finish();
                 hideBrowserPanel();
                 hideThirdPanel();
+                hideExtraPanel(0); hideExtraPanel(1); hideExtraPanel(2);
                 hideCameraPanel();
                 studyPanelOn = false;
+                panelKeepPlaying=false;
+                panelHandler.removeCallbacks(panelKeepPlayingTick);
+                try{ if(panelVideo!=null) panelVideo.stopPlayback(); }
+                catch(Throwable ignored){}
+                try{ if(panelWeb!=null){ panelWeb.loadUrl("about:blank");
+                    panelWeb.onPause(); } }catch(Throwable ignored){}
+                pauseGeckoMedia(panelGeckoSession);
                 if (panelView != null) {
                     ((android.view.WindowManager)getSystemService(WINDOW_SERVICE))
                         .removeView(panelView);
                     panelView = null; panelText = null; panelScroll = null; panelImage = null;
+                    panelVideo = null; panelWeb = null; panelGecko = null;
+                    try{ if(panelGeckoSession!=null) panelGeckoSession.close(); }
+                    catch(Throwable ignored){}
+                    panelGeckoSession = null;
                 }
             } catch (Throwable ignored) {}
         });
@@ -2831,14 +6136,129 @@ public class ServerService extends Service {
         return deviceToken(ctx);
     }
 
+    /** POST /stroke {strokes:[{points:[[x,y],...],duration_ms}],gap_ms}
+     *  Whole page of handwriting in ONE request: tablet plays every
+     *  curved stroke sequentially, stop generation honoured between
+     *  strokes. Response is chunked NDJSON: a progress line every 20
+     *  strokes keeps bytes flowing so the Tailscale proxy idle timeout
+     *  (~30 s, the 2026-12-26 disconnect fault) cannot kill a long
+     *  batch mid-page; the last line is the final result.
+     *  Bounded: max 5000 strokes, 2000 points/stroke. Over the cap is
+     *  an honest error, never silent truncation (old cap was 400). */
+    private void strokeBatchStream(ReflexAccessibilityService a11y,
+                                   JSONObject req, OutputStream out)
+            throws Exception {
+        String head = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson"
+                + "\r\nTransfer-Encoding: chunked"
+                + "\r\nConnection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.UTF_8));
+        out.flush();
+        JSONObject o = new JSONObject();
+        org.json.JSONArray strokes = req.optJSONArray("strokes");
+        if (a11y == null || strokes == null || strokes.length() == 0
+                || strokes.length() > 5000) {
+            o.put("ok", false);
+            o.put("error", a11y == null ? "accessibility off"
+                    : strokes == null || strokes.length() == 0 ? "no strokes"
+                    : "too many strokes: " + strokes.length() + " > 5000");
+            o.put("strokes_done", 0); o.put("strokes_failed", 0);
+            o.put("strokes_total", strokes == null ? 0 : strokes.length());
+            writeNdjsonChunk(out, o.toString() + "\n");
+            writeNdjsonChunk(out, null);
+            return;
+        }
+        long gap = Math.max(0, Math.min(500, req.optLong("gap_ms", 60)));
+        long gen = stopGen.get();
+        long t0 = System.currentTimeMillis();
+        long lastProgress = t0;
+        int done = 0, failed = 0;
+        int n = strokes.length();
+        for (int i = 0; i < n; i++) {
+            if (stopGen.get() != gen) break;
+            JSONObject st = strokes.optJSONObject(i);
+            if (st == null) { failed++; continue; }
+            org.json.JSONArray pts = st.optJSONArray("points");
+            if (pts == null || pts.length() < 2) { failed++; continue; }
+            int m = Math.min(pts.length(), 2000);
+            float[][] arr = new float[m][2];
+            boolean bad = false;
+            for (int j = 0; j < m; j++) {
+                org.json.JSONArray pt = pts.optJSONArray(j);
+                if (pt == null || pt.length() < 2) { bad = true; break; }
+                arr[j][0] = (float) pt.optDouble(0);
+                arr[j][1] = (float) pt.optDouble(1);
+            }
+            if (bad) { failed++; continue; }
+            long dur = Math.max(20, Math.min(10000,
+                    st.optLong("duration_ms", 300)));
+            if (a11y.gesturePath(arr, dur)) { done++; strokeCount.incrementAndGet(); }
+            else failed++;
+            if (gap > 0 && i + 1 < n) Thread.sleep(gap);
+            long now = System.currentTimeMillis();
+            if ((i + 1) % 20 == 0 || now - lastProgress > 2000) {
+                lastProgress = now;
+                JSONObject pr = new JSONObject();
+                pr.put("progress", true);
+                pr.put("strokes_done", done);
+                pr.put("strokes_total", n);
+                pr.put("ms", now - t0);
+                writeNdjsonChunk(out, pr.toString() + "\n");
+            }
+        }
+        o.put("ok", failed == 0 && done == n);
+        o.put("strokes_done", done); o.put("strokes_failed", failed);
+        o.put("strokes_total", n);
+        o.put("ms", System.currentTimeMillis() - t0);
+        o.put("stopped", stopGen.get() != gen);
+        writeNdjsonChunk(out, o.toString() + "\n");
+        writeNdjsonChunk(out, null);
+    }
+
+    private void writeNdjsonChunk(OutputStream out, String s) throws Exception {
+        if (s == null) {
+            out.write("0\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+        } else {
+            byte[] b = s.getBytes(StandardCharsets.UTF_8);
+            out.write((Integer.toHexString(b.length) + "\r\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            out.write(b);
+            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+        }
+        out.flush();
+    }
+
     private JSONObject healthJson(ReflexAccessibilityService a11y) throws Exception {
         JSONObject o = new JSONObject();
-        o.put("ok", true); o.put("version", VERSION);
+        o.put("ok", true); o.put("version", VERSION); o.put("display_refresh_rate", currentRefreshRate()); o.put("ad_blocking", adBlocking());
         o.put("stream", "/stream"); o.put("lines", "/lines");
-        o.put("instant", "/instant"); o.put("check", "/check");
-        o.put("planner", "/planner"); o.put("session", "/session");
-        o.put("wait", "/wait");
-        o.put("stop", "/stop");
+        o.put("instant", "/instant");
+        o.put("fast_dispatch", "/fast");
+        o.put("router", "/router"); o.put("tablet_router", "/tablet_router");
+        o.put("targets", "/targets");
+        o.put("tap_target", "/tap_target"); o.put("steps", "/steps");
+        o.put("early_scan", "/early_scan");
+        o.put("plan2", "/plan2");
+        o.put("diff", "/diff");
+        o.put("route", "/route");
+        o.put("future_tap", "/future_tap");
+        o.put("panel_paste", "/panel_paste");
+        o.put("task_stream", "/task_stream");
+        o.put("preopen", "/preopen");
+        o.put("wait_text", "/wait_text");
+        o.put("stop", "/stop"); o.put("stroke", "/stroke");
+        o.put("subtitle", "/subtitle");
+        o.put("subtitle_visible", subtitleView != null
+                && (subtitleUntil == 0
+                    || subtitleUntil > System.currentTimeMillis()));
+        o.put("subtitle_text", subtitleCurrentText);
+        o.put("voice_mode", voiceMode());
+        o.put("listen_enabled", listenEnabled());
+        o.put("listen_state", listenState);
+        o.put("listen_lang", listenLang());
+        o.put("mic_permission", micPermissionGranted());
+        o.put("voice_queue_size", voiceQueue.size());
+        o.put("voice_last_text", voiceLastText);
+        o.put("voice_last_at", voiceLastAt);
         o.put("last_user_touch_at", ReflexAccessibilityService.lastUserTouchAt);
         o.put("port", PORT); o.put("mcp", "/mcp");
         o.put("auto_start", autoStart());
@@ -2851,6 +6271,7 @@ public class ServerService extends Service {
         o.put("storage_delete", prefBool(this, "storage_delete", false));
         o.put("shell_running", shellRunning.get());
         o.put("privacy_mode", privacyMode());
+        o.put("brain", brainJson(this));
         JSONObject fast = new JSONObject();
         fast.put("streaming", fastStreaming());
         fast.put("stream_active", streamActive.get());
@@ -2861,35 +6282,152 @@ public class ServerService extends Service {
         fast.put("lines_executed", linesExecuted.get());
         fast.put("instant", fastInstant());
         fast.put("instant_count", instantCount.get());
-        fast.put("check", fastCheckEnabled());
-        fast.put("check_count", checkCount.get());
         fast.put("safety_gate", safetyGate());
         fast.put("risky_blocked", riskyBlocked.get());
         fast.put("pause_on_touch", pauseOnTouch());
         fast.put("dry_run_default", dryRunDefault());
-        fast.put("planner_mode", plannerMode());
-        fast.put("planner_active", plannerActive.get());
-        fast.put("planner_sessions", plannerSessions.get());
-        fast.put("planner_lines", plannerLines.get());
-        fast.put("planner_last_line", plannerLastLine);
-        fast.put("planner_last_at", plannerLastAt);
-        fast.put("continuous_session", continuousSession());
-        fast.put("session_active", sessionActive.get());
-        fast.put("session_total", sessionTotal.get());
-        fast.put("session_frames", sessionFrames.get());
-        fast.put("session_commands", sessionCommands.get());
-        fast.put("session_started_at", sessionStartedAt);
-        fast.put("session_last_at", sessionLastAt);
-        fast.put("fast_wait", fastWaitEnabled());
-        fast.put("fast_wait_active", fastWaitActive.get());
-        fast.put("fast_wait_count", fastWaitCount.get());
-        fast.put("fast_wait_last_ms", fastWaitLastMs);
-        fast.put("fast_wait_last_at", fastWaitLastAt);
-        fast.put("early_start", false);
-        fast.put("early_start_reason",
-                "voice partial transcript is not available to Reflex; "
-                + "voice goes through the Muse app");
+        fast.put("early_start", listenEnabled());
+        fast.put("early_start_reason", listenEnabled()
+                ? "Reflex Listen on: Bengali + English speech queued at /voice/next"
+                : "Reflex Listen off (Settings > General > Listen)");
         fast.put("last_stop_at", lastStopAt);
+        fast.put("hidden_display", hiddenDisplayEnabled());
+        fast.put("hidden_prewarm", hiddenPrewarm());
+        fast.put("screen_settle", screenSettleEnabled());
+        fast.put("hidden_cleanup", hiddenCleanup());
+        fast.put("fast_text_nodes", fastTextNodes());
+        fast.put("tablet_router", tabletRouterEnabled());
+        fast.put("fast_policy", fastPolicy());
+        fast.put("blocked_slow_requests", fastBlocks.get());
+        fast.put("last_dispatch_ms", lastRouteMs);
+        fast.put("tablet_router_simple_count", tabletSimpleCount.get());
+        fast.put("tablet_router_hard_count", tabletHardCount.get());
+        fast.put("medium_router", mediumRouterEnabled());
+        fast.put("stroke_engine", strokeEngineEnabled());
+        fast.put("stroke_count", strokeCount.get());
+        fast.put("tablet_router_medium_count", tabletMediumCount.get());
+        fast.put("tablet_router_medium_actions", tabletMediumActions.get());
+        fast.put("tablet_router_medium_last_rule", tabletMediumLastRule);
+        fast.put("tablet_router_last_decision", tabletRouterLastDecision);
+        fast.put("tablet_router_last_reason", tabletRouterLastReason);
+        fast.put("tablet_router_last_command", tabletRouterLastCommand);
+        fast.put("tablet_router_last_decision_ms", tabletRouterLastDecisionMs);
+        fast.put("tablet_router_last_at", tabletRouterLastAt);
+        fast.put("instant_router", instantRouter());
+        fast.put("router_count", routerCount.get());
+        fast.put("numbered_targets", numberedTargets());
+        fast.put("targets_count", targetsCount.get());
+        fast.put("step_stream", stepStream());
+        fast.put("step_stream_count", stepStreamCount.get());
+        fast.put("early_scan", earlyScan());
+        fast.put("early_scan_count", earlyScanCount.get());
+        fast.put("early_snapshot_age_ms", earlySnapshotAt == 0 ? -1
+                : System.currentTimeMillis() - earlySnapshotAt);
+        fast.put("scan_budget", scanBudget());
+        fast.put("scan_cap", ReflexAccessibilityService.scanCapNodes);
+        fast.put("scan_deadline_ms", ReflexAccessibilityService.scanDeadlineMs);
+        fast.put("scan_pruned", ReflexAccessibilityService.lastScanPruned);
+        fast.put("scan_truncated", ReflexAccessibilityService.lastScanTruncated);
+        fast.put("future_tap", futureTap());
+        fast.put("future_tap_count", futureTapCount.get());
+        fast.put("panel_paste", panelPaste());
+        fast.put("panel_paste_count", panelPasteCount.get());
+        fast.put("panel_paste_last_at", panelPasteLastAt);
+        fast.put("panel_paste_last_cell", panelPasteLastCell);
+        fast.put("future_tap_last_at", futureTapLastAt);
+        fast.put("streamed_plan", fastLines());
+        fast.put("loop_rescue_count", selfRescueCount.get());
+        fast.put("loop_rescue_last", selfRescueLast);
+        fast.put("browser_panel_on", browserPanelOn);
+        fast.put("browser_panel_error", browserPanelError);
+        fast.put("self_rescue_count", selfRescueCount.get());
+        fast.put("self_rescue_last", selfRescueLast);
+        fast.put("self_rescue_last_at", selfRescueLastAt);
+        fast.put("preopen_ready", preopenEnabled());
+        fast.put("preopen_count", preopenCount.get());
+        fast.put("preopen_last", preopenLast);
+        fast.put("preopen_last_at", preopenLastAt);
+        fast.put("task_stream", taskStreamEnabled());
+        fast.put("task_stream_running", taskStreamRunning);
+        fast.put("task_stream_id", taskStreamId);
+        fast.put("task_stream_frames", taskStreamFrames.get());
+        fast.put("task_stream_changed_frames", taskStreamChanged.get());
+        fast.put("task_stream_started_at", taskStreamStartedAt);
+        fast.put("stream_last_frame_age_ms", streamLastFrameAt == 0 ? -1
+                : System.currentTimeMillis() - streamLastFrameAt);
+        fast.put("plan2", plan2Enabled());
+        fast.put("plan2_count", plan2Count.get());
+        fast.put("plan2_active", plan2Active.get());
+        fast.put("plan2_last_ms", plan2LastMs);
+        fast.put("plan2_last_result", plan2LastResult);
+        fast.put("plan2_last_at", plan2LastAt);
+        fast.put("diff_count", diffCount.get());
+        fast.put("guarded_chunk", prefBool(this, "guarded_chunk", true));
+        fast.put("ocr_targets", prefBool(this, "ocr_targets", true));
+        fast.put("chunk_count", chunkCount.get());
+        fast.put("chunk_abort_count", chunkAbortCount.get());
+        fast.put("chunk_steps_count", chunkStepsCount.get());
+        fast.put("ocr_targets_count", ocrTargetsCount.get());
+        fast.put("live_stream", liveStreamEnabled());
+        fast.put("live_stream_active", LiveStream.active());
+        fast.put("live_stream_granted", LiveStream.granted);
+        fast.put("live_stream_frames", LiveStream.framesCaptured.get());
+        fast.put("live_stream_changed", LiveStream.framesChanged.get());
+        fast.put("live_stream_served", LiveStream.framesServed.get());
+        fast.put("live_stream_fps", LiveStream.fps());
+        fast.put("live_stream_max_fps", LiveStream.MAX_FPS);
+        fast.put("live_stream_skipped", LiveStream.framesSkipped.get());
+        fast.put("live_stream_age_ms", LiveStream.latestAgeMs());
+        fast.put("live_stream_error", LiveStream.lastError);
+        fast.put("live_stream_paused", LiveStream.paused);
+        fast.put("live_stream_pause_count", LiveStream.pauseCount.get());
+        fast.put("live_stream_resume_count", LiveStream.resumeCount.get());
+        fast.put("live_stream_idle_pause_ms", LiveStream.IDLE_PAUSE_MS);
+        fast.put("live_stream_last_used_age_ms", LiveStream.lastUsedAgeMs());
+        fast.put("live_stream_last_resume_ms", LiveStream.lastResumeMs);
+        fast.put("live_stream_grant_lost_count", LiveStream.grantLostCount.get());
+        fast.put("live_stream_grant_prompt_count", LiveStream.grantPromptCount.get());
+        fast.put("live_stream_last_grant_lost_at", LiveStream.lastGrantLostAt);
+        fast.put("route_memory", routeMemoryEnabled());
+        fast.put("logo_stop", logoStopEnabled());
+        fast.put("logo_stop_count", logoStopCount.get());
+        fast.put("logo_stop_last_at", logoStopLastAt);
+        fast.put("exec_active", execActive());
+        fast.put("stop_generation", stopGen.get());
+        fast.put("diff_last_ms", diffLastMs);
+        fast.put("diff_seq", diffSeq);
+        fast.put("guard_count", guardCount.get());
+        fast.put("guard_last", guardLast);
+        fast.put("route_save_count", routeSaveCount.get());
+        fast.put("route_replay_count", routeReplayCount.get());
+        fast.put("route_miss_count", routeMissCount.get());
+        fast.put("live_eye_count", liveEyeCount.get());
+        fast.put("guard_watch_count", guardWatchCount.get());
+        fast.put("guard_watch_fired", guardWatchFired.get());
+        fast.put("task_watch_active", taskWatchActive);
+        fast.put("event_seq", ReflexAccessibilityService.eventSeq.get());
+        fast.put("site_search", siteSearch());
+        fast.put("site_search_count", siteSearchCount.get());
+        fast.put("small_prompt", smallPrompt());
+        fast.put("mcp_gate_blocks", mcpGateBlocks.get());
+        fast.put("screenshot_quota", mcpQuota("screenshot", 2, 600000));
+        fast.put("emergency_quota",
+                mcpQuota("screenshot_emergency", 3, 600000));
+        fast.put("emergency_shots_total", mcpEmergencyShots.get());
+        fast.put("last_emergency", mcpLastEmergency);
+        fast.put("a11y_prewarm", a11yPrewarm());
+        fast.put("a11y_warm_ms", ReflexAccessibilityService.a11yWarmMs);
+        fast.put("adaptive_settle", adaptiveSettle());
+        fast.put("settle_quiet_ms", settleQuietMs);
+        fast.put("last_node_read_ms", ReflexAccessibilityService.lastNodeReadMs);
+        fast.put("hidden_status", HiddenDisplay.statusText());
+        fast.put("cursor_overlay", CursorOverlay.enabled(this));
+        fast.put("cursor_shows", CursorOverlay.showCount);
+        fast.put("cursor_visible", CursorOverlay.visible);
+        fast.put("cursor_hand", CursorOverlay.lastHand);
+        fast.put("cursor_fps", CursorOverlay.measuredFps);
+        fast.put("cursor_last_at", CursorOverlay.lastShowAt);
+        o.put("hidden", HiddenDisplay.statusJson());
         o.put("fast_mode", fast);
         JSONObject tools = new JSONObject();
         tools.put("shell", toolShell()); tools.put("elevated", toolElevated());
@@ -2988,6 +6526,17 @@ public class ServerService extends Service {
         try {
             switch (method) {
                 case "initialize": {
+                    JSONObject ci = params.optJSONObject("clientInfo");
+                    if (ci != null) {
+                        lastMcpClient = ci.optString("name", "");
+                        // Persist: a long-lived MCP session may not
+                        // re-initialize after Reflex restarts/updates,
+                        // but its later tools/call must still be
+                        // attributable to that authenticated client.
+                        setPrefStr(this, "mcp_last_client", lastMcpClient);
+                        setPrefLong(this, "mcp_last_client_at",
+                                System.currentTimeMillis());
+                    }
                     JSONObject r = new JSONObject();
                     r.put("protocolVersion",
                             params.optString("protocolVersion", "2025-03-26"));
@@ -3052,40 +6601,203 @@ public class ServerService extends Service {
         return s;
     }
 
+
+    /** 10.101 MCP fast upgrade (Antigravity/Codex): compact screen
+     *  read - labels + centres only, no full node tree to parse. */
+    private JSONObject compactScreen(JSONObject sj, int maxNodes)
+            throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("ok", !sj.has("error"));
+        o.put("package", sj.optString("package", ""));
+        JSONArray nodes = sj.optJSONArray("nodes");
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        if (nodes != null) for (int i = 0; i < nodes.length()
+                && count < maxNodes; i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            String label = n.optString("text", "").trim();
+            if (label.isEmpty())
+                label = n.optString("contentDescription", "").trim();
+            boolean click = n.optBoolean("clickable", false);
+            boolean edit = n.optString("className", "").endsWith("EditText");
+            if (label.isEmpty() && !click && !edit) continue;
+            JSONArray b = n.optJSONArray("bounds");
+            if (b == null || b.length() < 4) continue;
+            if (label.length() > 100) label = label.substring(0, 100);
+            sb.append(label.replace("|", "/").replace("\n", " "))
+              .append("|").append((b.optInt(0) + b.optInt(2)) / 2)
+              .append(",").append((b.optInt(1) + b.optInt(3)) / 2)
+              .append(edit ? "|edit" : click ? "|click" : "")
+              .append("\n");
+            count++;
+        }
+        o.put("count", count);
+        o.put("labels", sb.toString());
+        return o;
+    }
+
+    /** Attach compact next-state to an action result so the calling
+     *  brain needs no extra screen_text turn to verify/decide. */
+    private JSONObject withNext(JSONObject o,
+            ReflexAccessibilityService a11y, JSONObject args)
+            throws Exception {
+        if (o != null && a11y != null
+                && (args == null || args.optBoolean("include_next", true))) {
+            try {
+                o.put("next_state", applyPrivacy(
+                        compactScreen(a11y.screenJson(), 80)));
+            } catch (Throwable ignored) {}
+        }
+        return o;
+    }
+
+    /** Stroke batch for MCP (non-streaming twin of /stroke). */
+    private JSONObject strokeMcp(ReflexAccessibilityService a11y,
+            JSONObject req) throws Exception {
+        JSONObject o = new JSONObject();
+        JSONArray strokes = req.optJSONArray("strokes");
+        if (!strokeEngineEnabled()) {
+            o.put("ok", false);
+            o.put("error", "stroke engine is OFF (Fast Mode)");
+            return o;
+        }
+        if (strokes == null || strokes.length() == 0
+                || strokes.length() > 5000) {
+            o.put("ok", false);
+            o.put("error", strokes == null || strokes.length() == 0
+                    ? "no strokes" : "too many strokes > 5000");
+            o.put("strokes_done", 0);
+            o.put("strokes_total", strokes == null ? 0 : strokes.length());
+            return o;
+        }
+        long gap = Math.max(0, Math.min(500, req.optLong("gap_ms", 60)));
+        long gen = stopGen.get();
+        long t0 = System.currentTimeMillis();
+        int done = 0, failed = 0, n = strokes.length();
+        for (int i = 0; i < n; i++) {
+            if (stopGen.get() != gen) break;
+            JSONObject st = strokes.optJSONObject(i);
+            JSONArray pts = st == null ? null : st.optJSONArray("points");
+            if (pts == null || pts.length() < 2) { failed++; continue; }
+            int m = Math.min(pts.length(), 2000);
+            float[][] arr = new float[m][2];
+            boolean bad = false;
+            for (int j = 0; j < m; j++) {
+                JSONArray pt = pts.optJSONArray(j);
+                if (pt == null || pt.length() < 2) { bad = true; break; }
+                arr[j][0] = (float) pt.optDouble(0);
+                arr[j][1] = (float) pt.optDouble(1);
+            }
+            if (bad) { failed++; continue; }
+            long dur = Math.max(20, Math.min(10000,
+                    st.optLong("duration_ms", 300)));
+            if (a11y.gesturePath(arr, dur)) {
+                done++; strokeCount.incrementAndGet();
+            } else failed++;
+            if (gap > 0 && i + 1 < n) Thread.sleep(gap);
+        }
+        o.put("ok", failed == 0 && done == n);
+        o.put("strokes_done", done); o.put("strokes_failed", failed);
+        o.put("strokes_total", n);
+        o.put("ms", System.currentTimeMillis() - t0);
+        o.put("stopped", stopGen.get() != gen);
+        return o;
+    }
+
     private JSONArray mcpTools() throws Exception {
         JSONArray tools = new JSONArray();
         tools.put(toolDef("health",
                 "Server/accessibility/Shizuku status, version, tool toggles, privacy mode",
                 schema(null)));
+        tools.put(toolDef("fast_dispatch",
+                "Prefer for a single Android command. Hard requests return targets for planning. Never repeat an executed command. Result includes compact next_state (package+labels) unless include_next=false - verify from it, do not re-read screen.",
+                schema(new String[]{"command"}, "command", "string", "One explicit command",
+                        "dry_run", "boolean", "Classify without execution",
+                        "include_context", "boolean", "Attach targets on planner handoff",
+                        "include_next", "boolean", "Attach compact next_state (default true)")));
         tools.put(toolDef("screen_text",
-                "Accessibility text nodes with bounds (fast, text-first reading)",
+                "Accessibility text nodes, COMPACT by default (labels+centres). Full node tree only with full=true. Duplicate reads within 8s are gate-blocked.",
+                schema(null, "full", "boolean", "Full node tree (slow, avoid)",
+                        "max_nodes", "integer", "Compact cap, default 120")));
+        tools.put(toolDef("targets",
+                "Numbered tappable targets in ONE read (compact by default, OCR pseudo-targets auto-merged on sparse/canvas screens). Tap with tap_target n or tap_text. Prefer this over screen_text+screenshot for planning.",
+                schema(null, "cap", "integer", "Max targets, default 120",
+                        "compact", "boolean", "Compact text form (default true)",
+                        "ocr", "boolean", "Force OCR pseudo-targets",
+                        "auto_ocr", "boolean", "OCR when sparse (default true)")));
+        tools.put(toolDef("tap_target",
+                "Tap numbered target n from the last targets call (label rechecked live; mismatch rescues by name or fails, never blind). Result includes next_state.",
+                schema(new String[]{"n"}, "n", "integer", "Target number",
+                        "expect_name", "string", "Expected label guard",
+                        "include_next", "boolean", "Attach next_state (default true)")));
+        tools.put(toolDef("plan2",
+                "Guarded batch executor: 3-8 predictable steps in ONE call, on-tablet preconditions (pre.must_have), wait_text readiness, expect_text outcomes, popup guard, problem packet on miss. Ops: open_app, open_url, tap_name, tap_target, tap_xy, type (set_text; NOT for Slides canvas - use clipboard_set + shell elevated input keyevent 279), key, swipe, scroll, wait_text, wait_ms (<500), if_text, shell, clipboard_set. Result includes events + next_state.",
+                schema(new String[]{"steps"}, "steps", "array", "array of step objects",
+                        "chunk", "boolean", "Guarded chunk mode (recommended)",
+                        "deadline_ms", "integer", "default 60000",
+                        "plan_id", "string", "optional id",
+                        "include_next", "boolean", "Attach next_state (default true)")));
+        tools.put(toolDef("future_tap",
+                "Wait for a label to appear and tap it the moment it lands (no polling turns). Result includes next_state.",
+                schema(new String[]{"text"}, "text", "string", "label to wait for and tap",
+                        "timeout_ms", "integer", "default 10000",
+                        "include_next", "boolean", "Attach next_state (default true)")));
+        tools.put(toolDef("early_scan",
+                "Cheap warmed snapshot: foreground package + labels, for start-state check without a full read.",
                 schema(null)));
+        tools.put(toolDef("diff",
+                "What changed since last diff call: added/removed/changed labels + compact targets from same snapshot. Use instead of re-reading whole screen after an action.",
+                schema(null, "cap", "integer", "Max entries, default 80",
+                        "reset", "boolean", "Reset baseline")));
+        tools.put(toolDef("route",
+                "Route Memory: action=list|save|replay|delete. Replay a verified saved workflow with on-device checks and zero re-deciding. Save every successful multi-step workflow.",
+                schema(null, "action", "string", "list|save|replay|delete",
+                        "name", "string", "route name",
+                        "steps", "array", "steps for save",
+                        "end_must_have", "array", "labels that must exist at end")));
+        tools.put(toolDef("stroke",
+                "Handwriting/drawing stroke batch in ONE call: strokes=[{points:[[x,y]...],duration_ms}], gap_ms. Whole line/page at once, never per-letter.",
+                schema(new String[]{"strokes"}, "strokes", "array", "stroke objects",
+                        "gap_ms", "integer", "gap between strokes, default 60")));
         tools.put(toolDef("screenshot",
-                "JPEG screenshot as image content. Optional w/q and crop x1/y1/x2/y2 "
+                "JPEG screenshot as image content, normal quota 2 per 10 min (result reports remaining quota + reset). Emergency: emergency=true + emergency_reason>=12 grants +3 per 10 min audit-logged, only when router/targets/live_frame cannot read a genuinely visual step. Optional w/q and crop x1/y1/x2/y2 "
                         + "in device coordinates. Blocked when Privacy Mode is on.",
-                schema(null, "w", "integer", "max width (default 1000)",
+                schema(null, "visual", "boolean", "Set true for visual work such as a chessboard or canvas",
+                        "w", "integer", "max width (default 1000)",
                         "q", "integer", "JPEG quality (default 70)",
                         "x1", "integer", "crop left", "y1", "integer", "crop top",
-                        "x2", "integer", "crop right", "y2", "integer", "crop bottom")));
+                        "x2", "integer", "crop right", "y2", "integer", "crop bottom",
+                        "emergency", "boolean", "User-approved emergency visual capture only after router/targets/live_frame cannot read it: +3 per 10 min, audit-logged",
+                        "emergency_reason", "string", "Why genuinely visual and urgent, >=12 chars")));
+        tools.put(toolDef("live_frame",
+                "Live screen-stream frame as image content (supported streaming path, NOT screenshot). Requires visual=true. Gated: max 120 frames per 10 min per client; screenshot gate unchanged. Use for games/canvas where text cannot read the screen. If grant missing, returns grant_step and pops system dialog.",
+                schema(null, "visual", "boolean", "Must be true: genuine visual/game work",
+                        "w", "integer", "max width (default 900)",
+                        "q", "integer", "JPEG quality (default 60)")));
         tools.put(toolDef("ocr",
-                "On-device OCR of the screen with block/line/word bounds",
-                schema(null)));
+                "SLOW PATH, gate-blocked unless visual=true (max 2 per 10 min). Prefer targets: OCR pseudo-targets auto-merge there.",
+                schema(null, "visual", "boolean", "Genuine canvas/visual work only")));
         tools.put(toolDef("watch",
-                "Long-poll until screen text changes or timeout; returns nodes",
+                "Long-poll until screen changes or timeout; returns COMPACT labels (full=true for nodes). Chess/game loop: watch -> decide -> plan, no file parse.",
                 schema(null, "timeout_ms", "integer", "default 10000, max 120000",
                         "interval_ms", "integer", "poll interval, default 200")));
         tools.put(toolDef("plan",
                 "Batch of steps executed locally: open_app{package}, tap_text{text}, "
                         + "tap_xy{x,y}, long_press_xy, swipe{x1,y1,x2,y2}, type_text{text}, "
                         + "key{action}, wait_text{text}, wait_ms{ms}, assert_text{text}. "
-                        + "Each step may set timeout_ms, continue_on_error, fast (tests only).",
-                schema(new String[]{"steps"}, "steps", "array", "array of step objects")));
+                        + "Each step may set timeout_ms, continue_on_error, fast (tests only). "
+                        + "type_text is ACTION_SET_TEXT: it does NOT land in Google Slides/Docs web canvas - there use clipboard_set + shell elevated:true 'input keyevent 279'. "
+                        + "Before typing verify foreground package is the target app, never ai.antigem. Result includes next_state.",
+                schema(new String[]{"steps"}, "steps", "array", "array of step objects",
+                        "include_next", "boolean", "Attach next_state (default true)")));
         tools.put(toolDef("tap_text",
                 "Wait for UI text and tap it (or tap x,y / bounds centre)",
                 schema(null, "text", "string", "text to find and tap",
                         "x", "integer", "tap x instead", "y", "integer", "tap y instead",
                         "timeout_ms", "integer", "wait timeout, default 5000",
-                        "long_press", "boolean", "long-press instead of tap")));
+                        "long_press", "boolean", "long-press instead of tap",
+                        "include_next", "boolean", "Attach next_state (default true)")));
         tools.put(toolDef("find",
                 "Find screen nodes matching text (substring, or exact=true)",
                 schema(new String[]{"text"}, "text", "string", "text to find",
@@ -3102,6 +6814,21 @@ public class ServerService extends Service {
                 "Global key: back/home/recents/notifications/quick_settings/"
                         + "power_dialog/lock_screen/take_screenshot",
                 schema(new String[]{"action"}, "action", "string", "key action")));
+        tools.put(toolDef("subtitle",
+                "Subtitle-only reply mode (no Listen needed): pop text in the top subtitle pill. The user taps the pill to open a Telegram-style narrow rounded reply box at the top; his typed reply queues for voice_next. duration_ms 0 "
+                        + "= sticky, omitted = auto from length, clear=true hides.",
+                schema(null, "text", "string", "subtitle text to show",
+                        "duration_ms", "integer", "0 sticky, max 60000",
+                        "clear", "boolean", "hide the bubble")));
+        tools.put(toolDef("listen",
+                "Reflex Listen on/off (Bengali + English speech to text, "
+                        + "queued for Muse). enabled=true/false, lang "
+                        + "bn-IN+en-IN (both), bn-IN or en-IN. No arg = status.",
+                schema(null, "enabled", "boolean", "turn listen on/off",
+                        "lang", "string", "bn-IN+en-IN | bn-IN | en-IN")));
+        tools.put(toolDef("voice_next",
+                "User subtitle replies queued since an id (tap subtitle, type, Send). Poll after showing a subtitle; treat each reply as a user instruction and act on it. No Listen/redirect.",
+                schema(null, "since", "integer", "last seen voice id")));
         if (toolShell()) tools.put(toolDef("shell",
                 "Shell command (app uid; elevated=true via Shizuku uid 2000 if granted)",
                 schema(new String[]{"command"}, "command", "string", "sh -c command",
@@ -3145,21 +6872,292 @@ public class ServerService extends Service {
         return r;
     }
 
+    /** Record a successful read-only MCP call ONLY when the calling
+     *  client identified itself as Codex on initialize. This is the
+     *  sole evidence that can flip Codex from "Not connected". */
+    private void noteBrainTool(String name, boolean ok) {
+        if (!ok) return;
+        String client = lastMcpClient;
+        if (client == null || client.isEmpty()) {
+            long at = prefLong(this, "mcp_last_client_at");
+            if (System.currentTimeMillis() - at < 7L * 24 * 3600 * 1000)
+                client = getSharedPreferences("reflex", MODE_PRIVATE)
+                        .getString("mcp_last_client", "");
+        }
+        if (client == null) return;
+        String lc = client.toLowerCase(java.util.Locale.US);
+        String brain = lc.contains("codex") ? "codex"
+                : lc.contains("antigravity") ? "antigravity" : null;
+        if (brain == null) return;
+        long now = System.currentTimeMillis();
+        if (name.equals("health"))
+            setPrefLong(this, brain + "_health_at", now);
+        else if (name.equals("screen_text"))
+            setPrefLong(this, brain + "_screen_text_at", now);
+        else return;
+        setPrefStr(this, brain + "_client", client);
+    }
+
+
+    // 10.102 MCP code gate: slow paths and known Antigravity failure
+    // modes are blocked in code, not by prompt wording.
+    static final java.util.concurrent.ConcurrentHashMap<String,
+            java.util.ArrayDeque<Long>> mcpGateHits =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    static final java.util.concurrent.atomic.AtomicInteger mcpGateBlocks =
+            new java.util.concurrent.atomic.AtomicInteger();
+    static volatile String mcpLastReadKey = "";
+    static volatile long mcpLastReadAt = 0;
+    static volatile long mcpLastActionAt = 0;
+
+    private JSONObject mcpGateBlock(String msg) throws Exception {
+        mcpGateBlocks.incrementAndGet();
+        JSONObject o = err("MCP gate: " + msg);
+        o.put("gate_blocked", true);
+        o.put("gate_blocks", mcpGateBlocks.get());
+        return o;
+    }
+
+    private boolean mcpRateOk(String tool, int cap, long windowMs) {
+        String key = lastMcpClient + "|" + tool;
+        java.util.ArrayDeque<Long> dq = mcpGateHits.computeIfAbsent(
+                key, k -> new java.util.ArrayDeque<>());
+        long now = System.currentTimeMillis();
+        synchronized (dq) {
+            while (!dq.isEmpty() && now - dq.peekFirst() > windowMs)
+                dq.pollFirst();
+            if (dq.size() >= cap) return false;
+            dq.addLast(now);
+            return true;
+        }
+    }
+
+    // 10.105 emergency screenshot allowance (user-approved design):
+    // normal 2/10min unchanged; emergency=true + reason>=12 chars
+    // grants +3/10min, audit-logged, quota/reset always reported.
+    static final java.util.concurrent.atomic.AtomicInteger
+            mcpEmergencyShots = new java.util.concurrent.atomic.AtomicInteger();
+    static volatile String mcpLastEmergency = "";
+
+    private JSONObject mcpQuota(String tool, int cap, long windowMs)
+            throws Exception {
+        String key = lastMcpClient + "|" + tool;
+        java.util.ArrayDeque<Long> dq = mcpGateHits.get(key);
+        long now = System.currentTimeMillis();
+        int used = 0; long resetIn = 0;
+        if (dq != null) synchronized (dq) {
+            while (!dq.isEmpty() && now - dq.peekFirst() > windowMs)
+                dq.pollFirst();
+            used = dq.size();
+            if (!dq.isEmpty())
+                resetIn = Math.max(0, windowMs - (now - dq.peekFirst()));
+        }
+        JSONObject q = new JSONObject();
+        q.put("tool", tool); q.put("cap", cap); q.put("used", used);
+        q.put("remaining", Math.max(0, cap - used));
+        q.put("window_ms", windowMs); q.put("reset_in_ms", resetIn);
+        return q;
+    }
+
+    private void mcpAuditEmergency(String reason) {
+        mcpEmergencyShots.incrementAndGet();
+        mcpLastEmergency = System.currentTimeMillis() + " client="
+                + lastMcpClient + " reason=" + reason;
+        try {
+            java.io.File f = new java.io.File(getFilesDir(),
+                    "mcp-emergency-audit.log");
+            java.io.FileWriter w = new java.io.FileWriter(f, true);
+            w.write(mcpLastEmergency + "\n"); w.close();
+        } catch (Exception ignored) {}
+    }
+
+    private JSONObject mcpGate(String name, JSONObject args,
+            ReflexAccessibilityService a11y) throws Exception {
+        if (!fastPolicy()) return null;
+        long now = System.currentTimeMillis();
+        boolean isRead = name.equals("screen_text") || name.equals("targets")
+                || name.equals("early_scan") || name.equals("diff")
+                || name.equals("find");
+        if (isRead) {
+            String key = lastMcpClient + "|" + name + "|" + args.toString();
+            if (key.equals(mcpLastReadKey) && now - mcpLastReadAt < 8000
+                    && mcpLastActionAt <= mcpLastReadAt)
+                return mcpGateBlock("duplicate read blocked - screen "
+                        + "unchanged since last read; use next_state/diff "
+                        + "or act, do not re-read");
+            mcpLastReadKey = key; mcpLastReadAt = now;
+        }
+        if (name.equals("live_frame")) {
+            if (!args.optBoolean("visual", false))
+                return mcpGateBlock("live_frame needs visual=true "
+                        + "(genuine visual/game work only)");
+            if (!mcpRateOk("live_frame", 120, 600000))
+                return mcpGateBlock("live_frame budget exceeded "
+                        + "(max 120 per 10 min)");
+        }
+        if (name.equals("screenshot")
+                && !mcpRateOk("screenshot", 2, 600000)) {
+            boolean emerg = args.optBoolean("emergency", false);
+            String reason = args.optString("emergency_reason", "").trim();
+            if (emerg && reason.length() >= 12
+                    && mcpRateOk("screenshot_emergency", 3, 600000)) {
+                mcpAuditEmergency(reason);
+            } else {
+                JSONObject b = mcpGateBlock("screenshot budget exceeded "
+                        + "(normal max 2 per 10 min). Fast path first: "
+                        + "router/targets/live_frame. Genuinely visual "
+                        + "urgent step only: emergency=true + "
+                        + "emergency_reason>=12 chars grants +3 per "
+                        + "10 min, audit-logged.");
+                b.put("screenshot_quota",
+                        mcpQuota("screenshot", 2, 600000));
+                b.put("emergency_quota",
+                        mcpQuota("screenshot_emergency", 3, 600000));
+                return b;
+            }
+        }
+        if (name.equals("ocr")) {
+            if (!args.optBoolean("visual", false))
+                return mcpGateBlock("ocr is a slow path - use targets "
+                        + "(OCR pseudo-targets auto-merge). For genuine "
+                        + "canvas work pass visual=true");
+            if (!mcpRateOk("ocr", 2, 600000))
+                return mcpGateBlock("ocr budget exceeded (max 2 per "
+                        + "10 min) - use targets/diff");
+        }
+        if (name.equals("shell")) {
+            String cmd = args.optString("command", "");
+            if ((cmd.contains("input keyevent 279")
+                    || cmd.contains("input keycombination"))
+                    && !args.optBoolean("elevated", false))
+                return mcpGateBlock("paste keyevent needs elevated:true "
+                        + "(Shizuku) or it fails INJECT_EVENTS - resend "
+                        + "with elevated:true");
+        }
+        if (name.equals("plan") || name.equals("plan2")) {
+            String expectPkg = args.optString("expect_package", "").trim();
+            String fg = a11y == null ? "" : a11y.foregroundPackage;
+            if (!expectPkg.isEmpty() && fg != null
+                    && !expectPkg.equals(fg)) {
+                // Allow when plan itself opens the expected app
+                // before any typing step (10.103 fix: 10.102 blocked
+                // legitimate open-then-type plans).
+                boolean opensFirst = false;
+                JSONArray stps = args.optJSONArray("steps");
+                if (stps != null) for (int i = 0; i < stps.length(); i++) {
+                    JSONObject st = stps.optJSONObject(i);
+                    if (st == null) continue;
+                    String ty = st.optString("type", "");
+                    if (ty.equals("type") || ty.equals("type_text")) break;
+                    if ((ty.equals("open_app")
+                            && expectPkg.equals(st.optString("package", "")))
+                            || ty.equals("open_url")) {
+                        opensFirst = true; break;
+                    }
+                }
+                if (!opensFirst)
+                    return mcpGateBlock("foreground guard: expected "
+                            + expectPkg + " but foreground is " + fg
+                            + " - open target app first (separate "
+                            + "open_app call, or open_app/open_url as "
+                            + "first plan step), nothing typed");
+            }
+            JSONArray steps = args.optJSONArray("steps");
+            if (steps != null && "ai.antigem".equals(fg)
+                    && !args.optBoolean("allow_self_type", false)) {
+                for (int i = 0; i < steps.length(); i++) {
+                    JSONObject st = steps.optJSONObject(i);
+                    if (st == null) continue;
+                    String ty = st.optString("type", "");
+                    if ((ty.equals("type") || ty.equals("type_text"))
+                            && st.optString("text", "").length() > 80)
+                        return mcpGateBlock("foreground guard: long "
+                                + "typing blocked while ai.antigem is "
+                                + "foreground (would type into your own "
+                                + "chat) - open target app, verify "
+                                + "package, then type");
+                }
+            }
+        }
+        if (!isRead && !name.equals("health"))
+            mcpLastActionAt = now;
+        return null;
+    }
+
     private JSONObject mcpCall(String name, JSONObject args) throws Exception {
         if (args == null) args = new JSONObject();
         ReflexAccessibilityService a11y = ReflexAccessibilityService.instance;
-        boolean needsA11y = !(name.equals("health") || name.equals("shell")
+        boolean needsA11y = !(name.equals("health") || name.equals("subtitle")
+                || name.equals("listen") || name.equals("voice_next")
+                || name.equals("shell")
                 || name.equals("clipboard_get") || name.equals("clipboard_set")
                 || name.equals("files_list") || name.equals("file_read")
                 || name.equals("file_write") || name.equals("file_delete"));
         if (needsA11y && a11y == null)
             return mcpTextResult(err("accessibility not enabled"));
+        JSONObject gateErr = mcpGate(name, args, a11y);
+        if (gateErr != null) return mcpTextResult(gateErr);
         switch (name) {
-            case "health":
-                return mcpTextResult(healthJson(a11y));
-            case "screen_text":
-                return mcpTextResult(applyPrivacy(a11y.screenJson()));
+            case "health": {
+                JSONObject hj = healthJson(a11y);
+                noteBrainTool(name, hj.optBoolean("ok", false));
+                return mcpTextResult(hj);
+            }
+            case "fast_dispatch":
+                return mcpTextResult(withNext(
+                        fastDispatch(a11y, args, true), a11y, args));
+            case "screen_text": {
+                JSONObject sj = applyPrivacy(a11y.screenJson());
+                noteBrainTool(name, !sj.has("error"));
+                if (!args.optBoolean("full", false))
+                    return mcpTextResult(compactScreen(sj,
+                            Math.max(1, Math.min(400,
+                                    args.optInt("max_nodes", 120)))));
+                return mcpTextResult(sj);
+            }
+            case "targets": {
+                if (!numberedTargets())
+                    return mcpTextResult(err("numbered targets are OFF (Fast Mode)"));
+                JSONObject req = new JSONObject(args.toString());
+                if (!req.has("compact")) req.put("compact", true);
+                if (!req.has("cap")) req.put("cap", 120);
+                if (!req.has("auto_ocr")) req.put("auto_ocr", true);
+                return mcpTextResult(applyPrivacy(targetsJson(a11y, req)));
+            }
+            case "tap_target":
+                if (!numberedTargets())
+                    return mcpTextResult(err("numbered targets are OFF (Fast Mode)"));
+                return mcpTextResult(withNext(
+                        applyPrivacy(tapTarget(a11y, args)), a11y, args));
+            case "plan2": {
+                if (!plan2Enabled())
+                    return mcpTextResult(err("plan2 executor is OFF (Fast Mode)"));
+                JSONArray events = new JSONArray();
+                JSONObject done = executePlan2(a11y, args,
+                        ev -> events.put(ev));
+                JSONObject o = done == null ? new JSONObject() : done;
+                o.put("events", events);
+                return mcpTextResult(withNext(applyPrivacy(o), a11y, args));
+            }
+            case "future_tap":
+                if (!futureTap())
+                    return mcpTextResult(err("future tap is OFF (Fast Mode)"));
+                return mcpTextResult(withNext(applyPrivacy(
+                        futureTapEndpoint(a11y, args)), a11y, args));
+            case "early_scan":
+                if (!earlyScan())
+                    return mcpTextResult(err("early scan is OFF (Fast Mode)"));
+                return mcpTextResult(applyPrivacy(earlyScanJson(a11y, args)));
+            case "diff":
+                return mcpTextResult(applyPrivacy(diffJson(a11y, args)));
+            case "route":
+                return mcpTextResult(withNext(
+                        applyPrivacy(routeEndpoint(a11y, args)), a11y, args));
+            case "stroke":
+                return mcpTextResult(strokeMcp(a11y, args));
             case "screenshot": {
+                if (fastPolicy() && !args.optBoolean("visual", false))
+                    return mcpTextResult(slowPathError());
                 if (privacyMode())
                     return mcpTextResult(err("screenshot disabled by Privacy Mode"
                             + " (turn Privacy Mode off in Muse Reflex to allow)"));
@@ -3178,6 +7176,62 @@ public class ServerService extends Service {
                         jpeg, android.util.Base64.NO_WRAP));
                 img.put("mimeType", "image/jpeg");
                 content.put(img);
+                JSONObject qmeta = new JSONObject();
+                qmeta.put("type", "text");
+                JSONObject qq = new JSONObject();
+                qq.put("screenshot_quota",
+                        mcpQuota("screenshot", 2, 600000));
+                qq.put("emergency_quota",
+                        mcpQuota("screenshot_emergency", 3, 600000));
+                qq.put("emergency_used_total", mcpEmergencyShots.get());
+                qmeta.put("text", qq.toString());
+                content.put(qmeta);
+                r.put("content", content);
+                r.put("isError", false);
+                return r;
+            }
+            case "live_frame": {
+                if (!liveStreamEnabled())
+                    return mcpTextResult(err("live stream is OFF "
+                            + "(turn on in Muse Reflex > Fast Mode)"));
+                if (privacyMode())
+                    return mcpTextResult(err("live_frame disabled by "
+                            + "Privacy Mode"));
+                byte[] jpeg = LiveStream.latestJpeg(
+                        clampInt(args.optInt("w", 900), 50, 2000),
+                        clampInt(args.optInt("q", 60), 10, 95));
+                // 10.106: never serve a stale cached frame as live.
+                // Grant lost / frame older than 5s = prompt + error.
+                if (jpeg != null && (!LiveStream.granted
+                        || LiveStream.latestAgeMs() > 5000))
+                    jpeg = null;
+                if (jpeg == null) {
+                    LiveStream.maybePromptGrant(this);
+                    JSONObject fo = err("live stream not granted yet");
+                    fo.put("grant_step", "Tap Start now in the system "
+                            + "screen-capture dialog, then call "
+                            + "live_frame again");
+                    fo.put("live_stream_granted", LiveStream.granted);
+                    return mcpTextResult(fo);
+                }
+                JSONObject r = new JSONObject();
+                JSONArray content = new JSONArray();
+                JSONObject img = new JSONObject();
+                img.put("type", "image");
+                img.put("data", android.util.Base64.encodeToString(
+                        jpeg, android.util.Base64.NO_WRAP));
+                img.put("mimeType", "image/jpeg");
+                content.put(img);
+                JSONObject meta = new JSONObject();
+                meta.put("type", "text");
+                meta.put("text", "{\"live_frame\":true,\"bytes\":"
+                        + jpeg.length + ",\"age_ms\":"
+                        + LiveStream.latestAgeMs()
+                        + ",\"frames_captured\":"
+                        + LiveStream.framesCaptured.get()
+                        + ",\"frames_served\":"
+                        + LiveStream.framesServed.get() + "}");
+                content.put(meta);
                 r.put("content", content);
                 r.put("isError", false);
                 return r;
@@ -3189,12 +7243,27 @@ public class ServerService extends Service {
                 q.put("timeout_ms", String.valueOf(args.optInt("timeout_ms", 10000)));
                 q.put("interval_ms", String.valueOf(args.optInt("interval_ms", 200)));
                 if (args.optBoolean("include_clock", false)) q.put("include_clock", "1");
-                return mcpTextResult(applyPrivacy(watch(a11y, q)));
+                JSONObject wo = applyPrivacy(watch(a11y, q));
+                if (!args.optBoolean("full", false)) {
+                    // 10.104: compact watch - labels only, no huge
+                    // node JSON (was offloaded to file + extra parse
+                    // turn per chess move, 5-10s per cycle).
+                    JSONObject snap = new JSONObject();
+                    snap.put("package", wo.optString("package", ""));
+                    snap.put("nodes", wo.optJSONArray("nodes"));
+                    JSONObject c = compactScreen(snap, 80);
+                    wo.remove("nodes");
+                    wo.put("labels", c.optString("labels", ""));
+                    wo.put("count", c.optInt("count", 0));
+                }
+                return mcpTextResult(wo);
             }
             case "plan":
-                return mcpTextResult(runPlan(a11y, args.optJSONArray("steps")));
+                return mcpTextResult(withNext(
+                        runPlan(a11y, args.optJSONArray("steps")), a11y, args));
             case "tap_text":
-                return mcpTextResult(applyPrivacy(tapNode(a11y, args)));
+                return mcpTextResult(withNext(
+                        applyPrivacy(tapNode(a11y, args)), a11y, args));
             case "find": {
                 Map<String, String> q = new HashMap<>();
                 q.put("text", args.optString("text", ""));
@@ -3218,13 +7287,22 @@ public class ServerService extends Service {
                 step.put("type", "open_app");
                 step.put("package", args.optString("package", ""));
                 steps.put(step);
-                return mcpTextResult(runPlan(a11y, steps));
+                return mcpTextResult(withNext(runPlan(a11y, steps), a11y, args));
             }
             case "key": {
                 String action = args.optString("action", args.optString("key", ""));
                 JSONObject o = new JSONObject();
                 o.put("ok", globalAction(a11y, action)); o.put("action", action);
                 return mcpTextResult(o);
+            }
+            case "subtitle":
+                return mcpTextResult(subtitleControl(args));
+            case "listen":
+                return mcpTextResult(listenControl(args));
+            case "voice_next": {
+                Map<String, String> q = new HashMap<>();
+                q.put("since", String.valueOf(args.optLong("since", 0)));
+                return mcpTextResult(voiceNext(q));
             }
             case "shell":
                 return mcpTextResult(runShell(args));
@@ -3799,6 +7877,16 @@ public class ServerService extends Service {
         boolean allOk = true;
         long genAtStart = stopGen.get();
         if (steps == null) steps = new JSONArray();
+        if (fastPolicy()) {
+            for (int i = 0; i < steps.length(); i++) {
+                JSONObject st = steps.optJSONObject(i);
+                if (st != null && "wait_ms".equals(st.optString("type"))
+                        && st.optLong("ms", 500) >= 500) {
+                    fastBlocks.incrementAndGet();
+                    return err("Fast policy: replace fixed wait_ms >=500 with wait_text or checked Plan2. No steps ran.");
+                }
+            }
+        }
         for (int i = 0; i < steps.length(); i++) {
             if (stopGen.get() != genAtStart) {
                 allOk = false;
@@ -3830,6 +7918,2229 @@ public class ServerService extends Service {
         return res;
     }
 
+    // ---------- v10.71: Self-Rescue / Route Cache / Pre-open ----------
+    // New features first (user order). Self-Rescue watches for the
+    // expected state; if it does not arrive inside a short timebox
+    // (stuck detector: screen hash unchanged), it runs known fallback
+    // routes on-device at once instead of waiting for Muse to decide.
+    // Every successful route is saved in Route Cache (SharedPreferences,
+    // never deleted) and replayed first next time with zero decision.
+    // Pre-open readies a target (Sheet grid + selected cell) in a small
+    // panel while research runs elsewhere.
+
+    private String screenLabels(ReflexAccessibilityService a11y) {
+        try {
+            JSONObject snap = a11y.screenJson();
+            StringBuilder sb = new StringBuilder();
+            sb.append(snap.optString("package", "")).append('\n');
+            JSONArray nodes = snap.optJSONArray("nodes");
+            if (nodes != null) for (int i = 0; i < nodes.length(); i++) {
+                JSONObject n = nodes.optJSONObject(i);
+                if (n == null) continue;
+                sb.append(n.optString("text", "")).append('\n');
+                sb.append(n.optString("contentDescription", "")).append('\n');
+            }
+            return sb.toString();
+        } catch (Throwable e) { return ""; }
+    }
+
+    private boolean sheetGridVisible(ReflexAccessibilityService a11y) {
+        String l = screenLabels(a11y).toLowerCase();
+        return l.contains("untitled spreadsheet")
+                || (l.contains("sheet1") && (l.contains("share")
+                    || l.contains("formula") || l.contains("file")))
+                || l.contains("google sheets") && l.contains("sheet1");
+    }
+
+    private boolean rescueTap(ReflexAccessibilityService a11y, String text,
+                              long timeoutMs, JSONArray log, String step)
+            throws Exception {
+        AccessibilityNodeInfo n = waitText(a11y, text, timeoutMs);
+        JSONObject e = new JSONObject();
+        e.put("step", step); e.put("tap_text", text);
+        if (n == null) { e.put("ok", false); e.put("error", "not found");
+            log.put(e); return false; }
+        ReflexAccessibilityService.markAgentAction(1500);
+        boolean ok = a11y.clickNode(n);
+        e.put("ok", ok); log.put(e);
+        return ok;
+    }
+
+    private String panelNameFor(String panel) {
+        switch (panel) {
+            case "1": case "left": return "left";
+            case "2": case "browser": return "browser";
+            case "3": case "middle": return "middle";
+            case "4": case "panel4": return "panel4";
+            case "5": case "panel5": return "panel5";
+            case "6": case "panel6": return "panel6";
+            default: return panel;
+        }
+    }
+
+    private String sheetSelectCellJs(String cell) {
+        String c = (cell == null || cell.trim().isEmpty())
+                ? "A1" : cell.trim().toUpperCase();
+        return "(function(){var cell=" + JSONObject.quote(c) + ";"
+          + "var nb=document.querySelector('#t-name-box,"
+          + "input[aria-label=\"Name Box\"],.waffle-name-box input,"
+          + "input.waffle-name-box');"
+          + "if(nb){nb.focus();try{nb.select();}catch(e){}"
+          + "nb.value=cell;"
+          + "nb.dispatchEvent(new Event('input',{bubbles:true}));"
+          + "nb.dispatchEvent(new Event('change',{bubbles:true}));"
+          + "['keydown','keypress','keyup'].forEach(function(ty){"
+          + "nb.dispatchEvent(new KeyboardEvent(ty,{key:'Enter',"
+          + "code:'Enter',keyCode:13,which:13,bubbles:true,"
+          + "cancelable:true}));});"
+          + "try{nb.blur();}catch(e){}return 'namebox';}"
+          + "var g=document.querySelector('.grid-container,canvas');"
+          + "if(g){var r=g.getBoundingClientRect();"
+          + "var m=cell.match(/^([A-Z]+)([0-9]+)$/);var col=0;"
+          + "if(m){for(var i=0;i<m[1].length;i++)"
+          + "col=col*26+(m[1].charCodeAt(i)-64);col-=1;}"
+          + "var row=m?parseInt(m[2],10)-1:0;"
+          + "var x=r.left+46+col*100+50,y=r.top+21+row*21+10;"
+          + "['mousedown','mouseup','click'].forEach(function(ty){"
+          + "g.dispatchEvent(new MouseEvent(ty,{bubbles:true,"
+          + "cancelable:true,clientX:x,clientY:y,button:0}));});"
+          + "return 'grid';}return 'none';})()";
+    }
+
+    private JSONObject preopen(JSONObject req) throws Exception {
+        long t0 = System.currentTimeMillis();
+        String panel = req.optString("panel", "3");
+        int idx = panelAgentIndex(panel);
+        if (idx < 0) idx = 2;
+        String name = PANEL_AGENT_NAMES[idx];
+        String url = req.optString("url",
+                "https://docs.google.com/spreadsheets/u/0/create");
+        String cell = req.optString("cell", "A1");
+        JSONObject open = new JSONObject(req.toString());
+        open.put("url", url);
+        JSONObject res;
+        if (idx == 0) res = showPanel(open);
+        else if (idx == 1) {
+            showBrowserPanel(url, false, -1);
+            res = new JSONObject(); res.put("ok", true);
+        } else if (idx == 2) res = showThirdPanel(open);
+        else res = showExtraPanel(idx - 3, open);
+        // Desktop editor for Sheets/Slides, small panel on the right so
+        // the user's current page stays visible on the left.
+        JSONObject desk = new JSONObject();
+        desk.put("panel", name); desk.put("desktop", true);
+        desk.put("url", url);
+        try { panelDesktop(desk); } catch (Throwable ignored) {}
+        Thread.sleep(600);
+        JSONObject lay = new JSONObject();
+        lay.put("panel", idx == 0 ? "left" : idx == 1 ? "browser"
+                : idx == 2 ? "middle" : "panel" + (idx + 1));
+        lay.put("x", req.optInt("x", 1720));
+        lay.put("y", req.optInt("y", 70));
+        lay.put("w", req.optInt("w", 1220));
+        lay.put("h", req.optInt("h", 1080));
+        try { panelLayout(lay); } catch (Throwable ignored) {}
+        long waitMs = Math.max(800, Math.min(15000,
+                req.optLong("wait_ms", 4200)));
+        Thread.sleep(waitMs);
+        // Sheets create often lands on the mobile /htmlview viewer in
+        // Gecko; convert to the desktop /edit grid before selecting.
+        try {
+            JSONObject ptReq = new JSONObject();
+            ptReq.put("panel", name);
+            JSONObject pt = panelPageText(ptReq);
+            String cur = pt.optString("url", "");
+            if (cur.contains("/htmlview")) {
+                String edit = cur.replace("/htmlview", "/edit");
+                JSONObject d2 = new JSONObject();
+                d2.put("panel", name); d2.put("desktop", true);
+                d2.put("url", edit);
+                panelDesktop(d2);
+                Thread.sleep(4500);
+                url = edit;
+            }
+        } catch (Throwable ignored) {}
+        JSONObject sel = new JSONObject();
+        sel.put("panel", name);
+        sel.put("js", sheetSelectCellJs(cell));
+        JSONObject selRes = panelJs(sel);
+        Thread.sleep(500);
+        boolean ok = res != null && res.optBoolean("ok", true)
+                && selRes.optBoolean("ok", false);
+        if (ok) {
+            preopenCount.incrementAndGet();
+            preopenLastAt = System.currentTimeMillis();
+            preopenLast = "panel" + (idx + 1) + " " + cell + " " + url;
+        }
+        JSONObject o = new JSONObject();
+        o.put("ok", ok);
+        o.put("panel", idx + 1);
+        o.put("name", name);
+        o.put("url", url);
+        o.put("cell", cell);
+        o.put("ready", ok);
+        o.put("preopen_count", preopenCount.get());
+        o.put("ms", System.currentTimeMillis() - t0);
+        return o;
+    }
+
+    // ---------- v10.71 fixes: Future Tap / Panel Paste / Task Stream --
+
+    /** Find a label in the screenJson node list (text or
+     *  contentDescription, clickable or not) and return its bounds
+     *  centre. This is the same list /targets shows, so a label the
+     *  agent can SEE is a label Future Tap can tap. */
+    private JSONObject scanLabelBounds(ReflexAccessibilityService a11y,
+            String text, boolean exact) {
+        try {
+            JSONArray nodes = a11y.screenJson().optJSONArray("nodes");
+            if (nodes == null) return null;
+            String want = text.trim().toLowerCase();
+            JSONObject best = null; boolean bestClick = false;
+            boolean bestExact = false;
+            for (int i = 0; i < nodes.length(); i++) {
+                JSONObject nd = nodes.optJSONObject(i);
+                if (nd == null) continue;
+                String tx = nd.optString("text", "").trim();
+                String dc = nd.optString("contentDescription", "").trim();
+                boolean ex = tx.equalsIgnoreCase(text)
+                        || dc.equalsIgnoreCase(text);
+                boolean hit = ex || (!exact
+                        && (tx.toLowerCase().contains(want)
+                            || dc.toLowerCase().contains(want)));
+                if (!hit) continue;
+                JSONArray b = nd.optJSONArray("bounds");
+                if (b == null || b.length() < 4) continue;
+                int w = b.optInt(2) - b.optInt(0);
+                int h = b.optInt(3) - b.optInt(1);
+                if (w <= 0 || h <= 0) continue;
+                boolean click = nd.optBoolean("clickable", false);
+                if (best == null || (ex && !bestExact)
+                        || (ex == bestExact && click && !bestClick)) {
+                    best = new JSONObject();
+                    best.put("label", tx.isEmpty() ? dc : tx);
+                    best.put("cx", (b.optInt(0) + b.optInt(2)) / 2);
+                    best.put("cy", (b.optInt(1) + b.optInt(3)) / 2);
+                    best.put("clickable", click);
+                    bestClick = click; bestExact = ex;
+                    if (ex && click) break;
+                }
+            }
+            return best;
+        } catch (Throwable e) { return null; }
+    }
+
+    private JSONObject futureTapEndpoint(ReflexAccessibilityService a11y,
+                                         JSONObject req) throws Exception {
+        String text = req.optString("text",
+                req.optString("name", req.optString("label", ""))).trim();
+        // 10.79: short default. A 12s not-found wait burned the
+        // whole ad twice on 2026-12-24; switch method fast instead.
+        long timeout = Math.max(0, Math.min(30000,
+                req.optLong("timeout_ms", 4000)));
+        JSONObject o = new JSONObject();
+        o.put("text", text);
+        if (text.isEmpty()) {
+            o.put("ok", false); o.put("error", "need text");
+            return o;
+        }
+        long t0 = System.currentTimeMillis();
+        boolean exact = req.optBoolean("exact", false);
+        AccessibilityNodeInfo n = null;
+        JSONObject boundsHit = null;
+        long fdl = t0 + timeout;
+        long futureGeneration = stopGen.get();
+        while (true) {
+            if (stopGen.get() != futureGeneration) return err("stopped");
+            long uiVersion = ReflexAccessibilityService.eventSeq.get();
+            n = a11y.findByText(text);
+            if (n != null) break;
+            // Bounds fallback: targets/screenJson DID show the ad
+            // Skip label while findByText timed out. Tap its centre.
+            boundsHit = scanLabelBounds(a11y, text, exact);
+            if (boundsHit != null) break;
+            if (System.currentTimeMillis() >= fdl) break;
+            awaitUi(uiVersion, Math.min(120L, fdl - System.currentTimeMillis()));
+        }
+        if (stopGen.get() != futureGeneration) return err("stopped");
+        o.put("waited_ms", System.currentTimeMillis() - t0);
+        if (n == null && boundsHit == null) {
+            o.put("ok", false);
+            o.put("error", "future tap: not found: " + text);
+            o.put("future_tap_count", futureTapCount.get());
+            return o;
+        }
+        // True verify: snapshot stable labels before the tap; a tap on
+        // plain text that changes nothing is a MISS, never ok (the
+        // Egg/Banana false-ok failure). Opt out only with explicit
+        // verify_change:false (e.g. play/pause toggles).
+        boolean verify = req.optBoolean("verify_change", true);
+        java.util.Set<String> beforeLabels = null;
+        String beforePkg = a11y.foregroundPackage;
+        if (verify) {
+            try { beforeLabels = stableLabels(a11y.screenJson()); }
+            catch (Throwable ignored) {}
+        }
+        ReflexAccessibilityService.markAgentAction(1500);
+        boolean tapped = n != null ? a11y.clickNode(n)
+                : a11y.gesture(boundsHit.optInt("cx"),
+                        boundsHit.optInt("cy"), boundsHit.optInt("cx"),
+                        boundsHit.optInt("cy"), 60);
+        o.put("via_bounds", n == null);
+        if (boundsHit != null)
+            o.put("matched_label", boundsHit.optString("label"));
+        boolean changed = !verify;
+        int labelDelta = -1;
+        if (verify && tapped && beforeLabels != null) {
+            long vdl = System.currentTimeMillis()
+                    + Math.max(300, Math.min(6000,
+                            req.optLong("verify_ms", 2500)));
+            while (System.currentTimeMillis() < vdl) {
+                Thread.sleep(150);
+                try {
+                    java.util.Set<String> now =
+                            stableLabels(a11y.screenJson());
+                    int d = stableLabelDelta(beforeLabels, now);
+                    labelDelta = d;
+                    if (d > 0 || !beforePkg.equals(a11y.foregroundPackage)) {
+                        changed = true; break;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        boolean ok = tapped && changed;
+        if (ok) {
+            futureTapCount.incrementAndGet();
+            futureTapLastAt = System.currentTimeMillis();
+        }
+        o.put("ok", ok);
+        o.put("tapped", tapped);
+        o.put("screen_changed", changed);
+        o.put("label_delta", labelDelta);
+        if (tapped && !changed) {
+            o.put("miss", true);
+            o.put("error", "tap landed but screen did not change"
+                    + " (plain text?): " + text);
+            o.put("expected", "screen change after tap");
+            o.put("actual_package", a11y.foregroundPackage);
+        }
+        o.put("via", "future_tap");
+        o.put("future_tap_count", futureTapCount.get());
+        o.put("ms", System.currentTimeMillis() - t0);
+        return o;
+    }
+
+    // Prediction/speculative execution (the user 2026-12-28): send several
+    // predicted branches {when_text, steps:[plan2 steps]} BEFORE the
+    // screen appears. Tablet watches locally (120ms UI-event wait, no
+    // cloud turn); first branch whose when_text appears executes its
+    // steps immediately on-tablet. Hides cloud decision latency.
+    private JSONObject speculateEndpoint(ReflexAccessibilityService a11y,
+                                         JSONObject req) throws Exception {
+        JSONArray branches = req.optJSONArray("branches");
+        long timeout = Math.max(0, Math.min(60000,
+                req.optLong("timeout_ms", 15000)));
+        JSONObject o = new JSONObject();
+        if (branches == null || branches.length() == 0) {
+            o.put("ok", false); o.put("error", "need branches");
+            return o;
+        }
+        long t0 = System.currentTimeMillis();
+        long gen = stopGen.get();
+        long dl = t0 + timeout;
+        while (true) {
+            if (stopGen.get() != gen) return err("stopped");
+            long uiVersion = ReflexAccessibilityService.eventSeq.get();
+            for (int i = 0; i < branches.length(); i++) {
+                JSONObject b = branches.optJSONObject(i);
+                if (b == null) continue;
+                String when = b.optString("when_text", "").trim();
+                if (when.isEmpty()) continue;
+                if (a11y.findByText(when) != null
+                        || scanLabelBounds(a11y, when, false) != null) {
+                    o.put("matched_branch", i);
+                    o.put("when_text", when);
+                    o.put("waited_ms", System.currentTimeMillis() - t0);
+                    JSONArray steps = b.optJSONArray("steps");
+                    JSONArray results = new JSONArray();
+                    boolean allOk = true;
+                    if (steps != null) {
+                        JSONObject ctx = new JSONObject();
+                        ctx.put("gen", gen);
+                        for (int s = 0; s < steps.length(); s++) {
+                            JSONObject st = steps.optJSONObject(s);
+                            if (st == null) continue;
+                            JSONObject r = plan2Step(a11y, st, ctx);
+                            results.put(r);
+                            if (!r.optBoolean("ok", false)) allOk = false;
+                        }
+                    }
+                    o.put("steps", results);
+                    o.put("ok", allOk);
+                    o.put("via", "speculate");
+                    o.put("ms", System.currentTimeMillis() - t0);
+                    return o;
+                }
+            }
+            if (System.currentTimeMillis() >= dl) break;
+            awaitUi(uiVersion, Math.min(120L, dl - System.currentTimeMillis()));
+        }
+        o.put("ok", false);
+        o.put("error", "speculate: no branch matched");
+        o.put("waited_ms", System.currentTimeMillis() - t0);
+        return o;
+    }
+
+    private JSONObject panelPasteEndpoint(JSONObject req) throws Exception {
+        JSONObject r = new JSONObject(req.toString());
+        String panel = req.optString("panel", "3");
+        int idx = panelAgentIndex(panel);
+        r.put("panel", idx >= 0 ? PANEL_AGENT_NAMES[idx] : panel);
+        String text = req.optString("text", req.optString("paste", ""));
+        r.put("paste", text);
+        if (!r.has("cell")) r.put("cell", "A1");
+        JSONObject res = panelJs(r);
+        res.put("cell", r.optString("cell", "A1"));
+        res.put("paste_chars", text.length());
+        res.put("panel_paste_count", panelPasteCount.get());
+        // 10.79 read-back: queued is NOT landed (2026-12-24 panel
+        // Sheet stayed empty behind a clipboard bubble while this
+        // endpoint said ok). Verify the first cell text is readable
+        // in the panel; report landed honestly either way.
+        String first = text.split("\t")[0].split("\n")[0].trim();
+        if (first.length() > 24) first = first.substring(0, 24);
+        boolean landed = false; String verifyHow = "none";
+        if (res.optBoolean("ok", false) && !first.isEmpty()) {
+            long waitMs = Math.max(1200, Math.min(8000,
+                    req.optLong("verify_wait_ms", 2200)));
+            Thread.sleep(waitMs);
+            try {
+                JSONObject ptReq = new JSONObject();
+                ptReq.put("panel", r.optString("panel"));
+                ptReq.put("selector",
+                        "#t-formula-bar-input,.cell-input,#t-name-box");
+                JSONObject pt = panelPageText(ptReq);
+                String body = pt.optString("text", "");
+                if (body.contains(first)) {
+                    landed = true; verifyHow = "panel_page_text";
+                }
+            } catch (Throwable ignored) {}
+            if (!landed) {
+                try {
+                    ReflexAccessibilityService a11y =
+                            ReflexAccessibilityService.instance;
+                    if (a11y != null && scanLabelBounds(a11y, first,
+                            false) != null) {
+                        landed = true; verifyHow = "a11y_labels";
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        res.put("landed", landed);
+        res.put("verify", verifyHow);
+        res.put("ok", landed);
+        if (!landed) res.put("error",
+                "panel paste queued but NOT read back (first cell '"
+                + first + "' not found); do not claim written");
+        return res;
+    }
+
+    private JSONObject taskStreamControl(ReflexAccessibilityService a11y,
+                                         JSONObject req) throws Exception {
+        String action = req.optString("action", "start");
+        JSONObject o = new JSONObject();
+        if (action.equals("stop")) {
+            taskStreamRunning = false;
+            o.put("ok", true); o.put("stopped", true);
+            o.put("task_id", taskStreamId);
+            o.put("frames", taskStreamFrames.get());
+            o.put("changed_frames", taskStreamChanged.get());
+            return o;
+        }
+        if (a11y == null) {
+            o.put("ok", false); o.put("error", "accessibility not enabled");
+            return o;
+        }
+        if (taskStreamRunning) {
+            o.put("ok", true); o.put("already_running", true);
+            o.put("task_id", taskStreamId);
+            o.put("stream_active", streamActive.get());
+            return o;
+        }
+        final long timeoutMs = Math.max(5000, Math.min(900000,
+                req.optLong("timeout_ms", 600000)));
+        final long intervalMs = Math.max(150, Math.min(2000,
+                req.optLong("interval_ms", 280)));
+        taskStreamId = req.optString("task_id",
+                "task-" + System.currentTimeMillis());
+        taskStreamRunning = true;
+        taskStreamStartedAt = System.currentTimeMillis();
+        final long gen = stopGen.get();
+        final ReflexAccessibilityService svc = a11y;
+        Thread th = new Thread(() -> {
+            streamActive.incrementAndGet();
+            streamStartedAt = System.currentTimeMillis();
+            int[] prev = null;
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            try {
+                while (taskStreamRunning && stopGen.get() == gen
+                        && System.currentTimeMillis() < deadline) {
+                    try {
+                        android.graphics.Bitmap bmp = svc.screenshotBitmap();
+                        int[] thumb = thumbPixels(bmp);
+                        double changed = changedFraction(prev, thumb);
+                        taskStreamFrames.incrementAndGet();
+                        streamLastFrameAt = System.currentTimeMillis();
+                        if (prev == null || changed > 0.001) {
+                            taskStreamChanged.incrementAndGet();
+                            streamFramesSent.incrementAndGet();
+                            prev = thumb;
+                        }
+                    } catch (Throwable captureErr) {
+                        // Accessibility screenshot throttle: wait, retry.
+                        Thread.sleep(320);
+                        continue;
+                    }
+                    Thread.sleep(intervalMs);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                taskStreamRunning = false;
+                streamActive.decrementAndGet();
+            }
+        }, "reflex-task-stream");
+        th.setDaemon(true);
+        th.start();
+        o.put("ok", true);
+        o.put("task_id", taskStreamId);
+        o.put("started_at", taskStreamStartedAt);
+        o.put("timeout_ms", timeoutMs);
+        return o;
+    }
+
+    // ---------- Plan2 on-device executor (v10.70) ----------
+    // One JSON plan from Muse, executed entirely on-tablet: conditional
+    // branches, fallback chains, settle waits, per-step timeboxes.
+    // First unrecoverable miss stops the plan and returns a compact
+    // diff + numbered targets, so recovery needs no screenshot and no
+    // extra read round trip. Stop generation (the user saying stop) is
+    // checked between steps and inside every wait. Muse stays the
+    // only brain; this is deterministic execution of Muse's own plan.
+    boolean plan2Enabled() { return prefBool(this, "plan2", true); }
+    static final java.util.concurrent.atomic.AtomicLong plan2Count =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong plan2Active =
+            new java.util.concurrent.atomic.AtomicLong();
+    static volatile long plan2LastAt = 0;
+    static volatile long plan2LastMs = 0;
+    static volatile String plan2LastResult = "";
+    // 10.80 guarded chunks + OCR pseudo-targets (deterministic helpers,
+    // Muse stays the brain): chunk = 3-8 actions in ONE plan, each step
+    // precondition-checked on-tablet before it runs; false precondition
+    // aborts the chunk cleanly, later steps never execute.
+    static final java.util.concurrent.atomic.AtomicLong chunkCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong chunkAbortCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong chunkStepsCount =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong ocrTargetsCount =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Check one chunk step precondition locally. pre:
+     *  {must_have:[label substrings], must_not_have:[...],
+     *   package:"exact.package", wait_ms:2500}. Polls the a11y tree
+     *  (no screenshot, no cloud round-trip) until it holds or times out. */
+    private JSONObject checkPrecondition(ReflexAccessibilityService a11y,
+            JSONObject pre, long gen) {
+        JSONObject r = new JSONObject();
+        long t0 = System.currentTimeMillis();
+        long waitMs = Math.max(0, Math.min(8000, pre.optLong("wait_ms", 2500)));
+        String wantPkg = pre.optString("package", "").trim();
+        java.util.List<String> must = new java.util.ArrayList<>();
+        java.util.List<String> mustNot = new java.util.ArrayList<>();
+        JSONArray a = pre.optJSONArray("must_have");
+        if (a != null) for (int i = 0; i < a.length(); i++)
+            must.add(a.optString(i, "").trim().toLowerCase());
+        a = pre.optJSONArray("must_not_have");
+        if (a != null) for (int i = 0; i < a.length(); i++)
+            mustNot.add(a.optString(i, "").trim().toLowerCase());
+        JSONArray missing = new JSONArray(), forbidden = new JSONArray();
+        String pkg = "";
+        boolean ok = false;
+        while (true) {
+            long seqBeforeScan = ReflexAccessibilityService.eventSeq.get();
+            missing = new JSONArray(); forbidden = new JSONArray();
+            try {
+                JSONObject snap = a11y.screenJson();
+                pkg = snap.optString("package", a11y.foregroundPackage);
+                java.util.List<String> labels = new java.util.ArrayList<>();
+                for (String l : plan2Labels(snap)) labels.add(l.toLowerCase());
+                for (String m : must) {
+                    if (m.isEmpty()) continue;
+                    boolean found = false;
+                    for (String l : labels) if (l.contains(m)) { found = true; break; }
+                    if (!found) missing.put(m);
+                }
+                for (String m : mustNot) {
+                    if (m.isEmpty()) continue;
+                    for (String l : labels) if (l.contains(m)) { forbidden.put(m); break; }
+                }
+            } catch (Throwable e) {
+                missing.put("scan_error:" + e);
+            }
+            boolean pkgOk = wantPkg.isEmpty() || wantPkg.equals(pkg)
+                    || wantPkg.equals(a11y.foregroundPackage);
+            if (!pkgOk) {
+                // topAppPackage excludes Reflex itself, so its own
+                // package never appears there; check every window.
+                try {
+                    for (android.view.accessibility.AccessibilityNodeInfo root
+                            : a11y.allRoots()) {
+                        CharSequence rp = root.getPackageName();
+                        if (rp != null && wantPkg.equals(rp.toString())) {
+                            pkgOk = true; break;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+            ok = missing.length() == 0 && forbidden.length() == 0 && pkgOk;
+            if (ok || System.currentTimeMillis() - t0 >= waitMs
+                    || stopGen.get() != gen) break;
+            try { awaitUi(seqBeforeScan, Math.min(120L, waitMs - (System.currentTimeMillis() - t0))); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        try {
+            r.put("ok", ok);
+            r.put("missing", missing);
+            r.put("forbidden_present", forbidden);
+            r.put("package", pkg);
+            if (!wantPkg.isEmpty()) r.put("want_package", wantPkg);
+            r.put("waited_ms", System.currentTimeMillis() - t0);
+        } catch (Throwable ignored) {}
+        return r;
+    }
+
+    private java.util.LinkedHashSet<String> plan2Labels(JSONObject snap) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        JSONArray nodes = snap == null ? null : snap.optJSONArray("nodes");
+        if (nodes != null) for (int i = 0; i < nodes.length() && out.size() < 300; i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            String l = n.optString("text", "").trim();
+            if (l.isEmpty()) l = n.optString("contentDescription", "").trim();
+            if (!l.isEmpty()) out.add(l.length() > 80 ? l.substring(0, 80) : l);
+        }
+        return out;
+    }
+
+    // 10.77: labels that change on their own (status bar, clocks,
+    // relative-time/count status lines) must never count as a page
+    // change in verify_change — they caused plain-text false-ok.
+    private boolean isVolatileLabel(String l) {
+        if (l == null) return true;
+        String s = l.trim();
+        String low = s.toLowerCase();
+        if (s.isEmpty()) return true;
+        if (isClockLike(s)) return true;
+        if (s.matches("\\d{1,2}:\\d{2}(:\\d{2})?\\s*/.*")) return true;
+        if (s.matches("\\d+%")) return true;
+        if (s.matches("[\\d.]+\\s*(KB|MB|GB|B)/s")) return true;
+        if (low.contains("network speed") || low.contains("status bar item")
+                || low.contains("remaining battery")
+                || low.contains("battery status")
+                || low.contains("wi-fi signal") || low.contains("wifi signal")
+                || low.startsWith("bluetooth") || low.equals("vpn")
+                || low.contains("mobile signal") || low.contains("signal full")
+                || low.contains("signal weak") || low.equals("on call")
+                || low.contains("muse notification")) return true;
+        if (low.contains(" ago") || low.contains("just now")
+                || low.contains(", last ") || low.contains("last never")
+                || low.matches(".*\\blast\\s+\\d+[smh]\\b.*")) return true;
+        if (low.matches(".*\\b\\d+\\s+(scans|lists|plans|plan lines|taps|"
+                + "waited taps|rescues|simple|hard|checks|frames)\\b.*")
+                && (low.contains("last") || low.contains("idle")
+                    || low.contains("on \u2014") || low.contains("ready")))
+            return true;
+        return false;
+    }
+
+    private java.util.LinkedHashSet<String> stableLabels(JSONObject snap) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        for (String l : plan2Labels(snap))
+            if (!isVolatileLabel(l)) out.add(l);
+        return out;
+    }
+
+    private int stableLabelDelta(java.util.Set<String> before,
+                                 java.util.Set<String> now) {
+        int d = 0;
+        for (String l : now) if (!before.contains(l)) d++;
+        for (String l : before) if (!now.contains(l)) d++;
+        return d;
+    }
+
+    private JSONObject plan2Diff(ReflexAccessibilityService a11y,
+                                 java.util.Set<String> startLabels) {
+        JSONObject d = new JSONObject();
+        try {
+            JSONObject snap = a11y.screenJson();
+            java.util.Set<String> now = plan2Labels(snap);
+            JSONArray added = new JSONArray(), removed = new JSONArray();
+            for (String l : now) if (!startLabels.contains(l) && added.length() < 40) added.put(l);
+            for (String l : startLabels) if (!now.contains(l) && removed.length() < 40) removed.put(l);
+            d.put("package", snap.optString("package", a11y.foregroundPackage));
+            d.put("added", added); d.put("removed", removed);
+            d.put("label_count", now.size());
+            d.put("label_hash", new java.util.TreeSet<>(now).hashCode());
+            JSONObject req = new JSONObject();
+            req.put("compact", true); req.put("cap", 80);
+            JSONObject t = targetsJson(a11y, req);
+            d.put("targets_compact", t.optString("compact", ""));
+            d.put("targets_count", t.optInt("count", 0));
+        } catch (Throwable e) {
+            try { d.put("diff_error", String.valueOf(e)); } catch (Throwable ignored) {}
+        }
+        return d;
+    }
+
+
+
+    // ---------- 10.79: ad-guard that actually fires ----------
+    // 2026-12-24 proof: YouTube PW Pi OTT ad, visible "Skip"/"Skip ad"
+    // labels, guard_watch_count 4, fired 0. Cause: both guards required
+    // clickable==true and YouTube's Skip label node is non-clickable.
+    // Fix: match text OR contentDescription, clickable or not, tap the
+    // bounds centre, and count fired ONLY after a rescan shows the ad
+    // label gone. "Skip" matches exact-only (never substring).
+    private JSONObject guardHit(JSONArray nodes,
+            java.util.List<String> guards, String stepTarget) {
+        if (nodes == null) return null;
+        JSONObject best = null; long bestArea = Long.MAX_VALUE;
+        boolean bestClick = false;
+        for (String g : guards) {
+            if (g == null || g.trim().isEmpty()) continue;
+            if (stepTarget != null && g.equalsIgnoreCase(stepTarget.trim()))
+                continue;
+            String gl = g.trim().toLowerCase();
+            for (int i = 0; i < nodes.length(); i++) {
+                JSONObject nd = nodes.optJSONObject(i);
+                if (nd == null) continue;
+                String tx = nd.optString("text", "").trim();
+                String dc = nd.optString("contentDescription", "").trim();
+                boolean exact = tx.equalsIgnoreCase(g)
+                        || dc.equalsIgnoreCase(g);
+                boolean contains = gl.contains(" ")
+                        && (tx.toLowerCase().contains(gl)
+                            || dc.toLowerCase().contains(gl));
+                if (!exact && !contains) continue;
+                JSONArray b = nd.optJSONArray("bounds");
+                if (b == null || b.length() < 4) continue;
+                int w = b.optInt(2) - b.optInt(0);
+                int h = b.optInt(3) - b.optInt(1);
+                if (w <= 0 || h <= 0 || w > 1400 || h > 500) continue;
+                // Never guard-tap document/filmstrip content on the
+                // left edge (2026-12-24: exact "Skip" word inside a
+                // Slides deck was tapped, jumping slides). Ad Skip
+                // sits right-of-centre; popups are centred.
+                if ((b.optInt(0) + b.optInt(2)) / 2 < 600) continue;
+                boolean click = nd.optBoolean("clickable", false);
+                long area = (long) w * h;
+                if (best == null || (click && !bestClick)
+                        || (click == bestClick && area < bestArea)) {
+                    best = new JSONObject();
+                    try {
+                        best.put("label", tx.isEmpty() ? dc : tx);
+                        best.put("guard", g);
+                        best.put("cx", (b.optInt(0) + b.optInt(2)) / 2);
+                        best.put("cy", (b.optInt(1) + b.optInt(3)) / 2);
+                        best.put("clickable", click);
+                    } catch (Throwable ignored) {}
+                    bestArea = area; bestClick = click;
+                }
+            }
+            if (best != null && bestClick) break;
+        }
+        return best;
+    }
+
+    private boolean guardLabelPresent(ReflexAccessibilityService a11y,
+            java.util.List<String> guards) {
+        try {
+            JSONArray nodes = a11y.screenJson().optJSONArray("nodes");
+            return guardHit(nodes, guards, "") != null;
+        } catch (Throwable e) { return true; }
+    }
+
+    /** Tap a guard hit by bounds centre; verified only when the ad
+     *  label is gone on rescan. One retry, short waits (no 12s). */
+    private boolean guardTapVerify(ReflexAccessibilityService a11y,
+            JSONObject hit, java.util.List<String> guards)
+            throws Exception {
+        if (hit == null) return false;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            ReflexAccessibilityService.markAgentAction(1500);
+            if (!a11y.gesture(hit.optInt("cx"), hit.optInt("cy"),
+                    hit.optInt("cx"), hit.optInt("cy"), 60))
+                return false;
+            lastTapAt = System.currentTimeMillis();
+            Thread.sleep(500);
+            if (!guardLabelPresent(a11y, guards)) return true;
+        }
+        return false;
+    }
+
+    private static final java.util.List<String> SAFE_GUARDS =
+            java.util.Arrays.asList("Skip ad", "Skip Ads", "Skip",
+                    "Not now");
+
+    // ---------- 10.76: live eye + local hand (/task_watch) ----------
+    // start: arm guard watcher for this task only (safe labels, taps
+    // on-device, counted). wait: long-poll until the accessibility
+    // event sequence moves past since_seq (screen changed), then
+    // return seq+package+diff totals. stop: disarm. Auto-expires at
+    // deadline (default 120s) and on stop-all, so it never runs idle.
+    private JSONObject taskWatch(ReflexAccessibilityService a11y,
+                                 JSONObject req) throws Exception {
+        String action = req.optString("action", "status");
+        JSONObject o = new JSONObject();
+        long gen = stopGen.get();
+        if (action.equals("start")) {
+            long ttl = Math.max(5000, Math.min(600000,
+                    req.optLong("ttl_ms", 120000)));
+            boolean was = taskWatchActive;
+            taskWatchActive = true;
+            taskWatchStartedAt = System.currentTimeMillis();
+            taskWatchDeadline = taskWatchStartedAt + ttl;
+            if (!was) {
+                guardWatchCount.incrementAndGet();
+                final long watchGen = gen;
+                new Thread(() -> {
+                    java.util.List<String> safe = SAFE_GUARDS;
+                    long lastSeq = -1;
+                    while (taskWatchActive && stopGen.get() == watchGen
+                            && System.currentTimeMillis()
+                                    < taskWatchDeadline) {
+                        try {
+                            long seq = ReflexAccessibilityService
+                                    .eventSeq.get();
+                            if (seq != lastSeq) {
+                                lastSeq = seq;
+                                JSONArray nodes = a11y.screenJson()
+                                        .optJSONArray("nodes");
+                                JSONObject hit = guardHit(nodes, safe, "");
+                                if (hit != null && taskWatchActive
+                                        && stopGen.get() == watchGen
+                                        && guardTapVerify(a11y, hit, safe)) {
+                                    guardCount.incrementAndGet();
+                                    guardWatchFired.incrementAndGet();
+                                    guardLast = hit.optString("label");
+                                    taskWatchLastGuard =
+                                            hit.optString("label");
+                                    Thread.sleep(400);
+                                }
+                            }
+                            Thread.sleep(250);
+                        } catch (Throwable ignored) {
+                            try { Thread.sleep(400); }
+                            catch (Throwable ignored2) {}
+                        }
+                    }
+                    if (stopGen.get() == watchGen)
+                        taskWatchActive = false;
+                }, "reflex-guard-watch").start();
+            }
+            o.put("ok", true); o.put("active", true);
+            o.put("already_active", was);
+            o.put("event_seq",
+                    ReflexAccessibilityService.eventSeq.get());
+            o.put("guard_watch_count", guardWatchCount.get());
+            return o;
+        }
+        if (action.equals("stop")) {
+            taskWatchActive = false;
+            o.put("ok", true); o.put("active", false);
+            o.put("guard_watch_fired", guardWatchFired.get());
+            o.put("guard_count", guardCount.get());
+            o.put("last_guard", taskWatchLastGuard);
+            return o;
+        }
+        if (action.equals("wait")) {
+            long since = req.optLong("since_seq", -1);
+            long timeout = Math.max(0, Math.min(60000,
+                    req.optLong("timeout_ms", 10000)));
+            long t0 = System.currentTimeMillis();
+            long cur = ReflexAccessibilityService.eventSeq.get();
+            if (since < 0) since = cur;
+            synchronized (ReflexAccessibilityService.eventLock) {
+                while (ReflexAccessibilityService.eventSeq.get() <= since
+                        && System.currentTimeMillis() - t0 < timeout
+                        && stopGen.get() == gen) {
+                    long remain = timeout
+                            - (System.currentTimeMillis() - t0);
+                    if (remain <= 0) break;
+                    ReflexAccessibilityService.eventLock.wait(
+                            Math.min(remain, 1000));
+                }
+            }
+            cur = ReflexAccessibilityService.eventSeq.get();
+            boolean changed = cur > since;
+            liveEyeCount.incrementAndGet();
+            o.put("ok", true);
+            o.put("changed", changed);
+            o.put("event_seq", cur);
+            o.put("since_seq", since);
+            o.put("package", a11y.foregroundPackage);
+            o.put("waited_ms", System.currentTimeMillis() - t0);
+            o.put("live_eye_count", liveEyeCount.get());
+            if (changed && req.optBoolean("diff", true)) {
+                JSONObject d = diffJson(a11y, new JSONObject());
+                o.put("diff_added", d.optInt("added_total", 0));
+                o.put("diff_removed", d.optInt("removed_total", 0));
+                o.put("diff_package", d.optString("package", ""));
+            }
+            return o;
+        }
+        o.put("ok", true);
+        o.put("active", taskWatchActive);
+        o.put("event_seq", ReflexAccessibilityService.eventSeq.get());
+        o.put("guard_watch_count", guardWatchCount.get());
+        o.put("guard_watch_fired", guardWatchFired.get());
+        o.put("live_eye_count", liveEyeCount.get());
+        return o;
+    }
+
+    // ---------- 10.75: incremental diff / route replay ----------
+    // Invisible internals under Plan2/Warm Start. Deterministic only:
+    // Muse remains the brain; Reflex compares and replays Muse's plans.
+    private String nodeLabel(JSONObject n) {
+        if (n == null) return "";
+        String l = n.optString("text", "").trim();
+        if (l.isEmpty()) l = n.optString("contentDescription", "").trim();
+        return l.length() > 80 ? l.substring(0, 80) : l;
+    }
+
+    private boolean labelsContain(java.util.Set<String> labels, String needle) {
+        if (needle == null || needle.trim().isEmpty()) return false;
+        String want = needle.trim().toLowerCase();
+        for (String l : labels)
+            if (l.toLowerCase().contains(want)) return true;
+        return false;
+    }
+
+    /** POST /diff: compare current visible labels/targets with the
+     *  previous snapshot kept on-device. First call/reset = snapshot
+     *  returned as added. One screen scan; compact capped lists. */
+    private JSONObject diffJson(ReflexAccessibilityService a11y, JSONObject req)
+            throws Exception {
+        long t0 = System.currentTimeMillis();
+        applyScanBudget(req);
+        int cap = Math.max(1, Math.min(260, req.optInt("cap", 80)));
+        boolean reset = req.optBoolean("reset", false);
+        JSONObject snap = req.optLong("max_age_ms", 0) > 0
+                ? freshSnapshot(a11y, req.optLong("max_age_ms", 0))
+                : a11y.screenJson();
+        String pkg = snap.optString("package", a11y.foregroundPackage);
+        JSONArray nodes = snap.optJSONArray("nodes");
+        java.util.LinkedHashMap<String, JSONObject> now =
+                new java.util.LinkedHashMap<>();
+        java.util.HashMap<String, Integer> occurrence = new java.util.HashMap<>();
+        if (nodes != null) for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            String label = nodeLabel(n);
+            boolean click = n.optBoolean("clickable", false);
+            boolean edit = n.optString("className", "").endsWith("EditText");
+            if (label.isEmpty() && !click && !edit) continue;
+            JSONArray b = n.optJSONArray("bounds");
+            if (b == null || b.length() < 4) continue;
+            String base = b.optInt(0) + "," + b.optInt(1) + ","
+                    + b.optInt(2) + "," + b.optInt(3) + "|"
+                    + n.optString("className", "") + "|" + click;
+            int occ = occurrence.getOrDefault(base, 0);
+            occurrence.put(base, occ + 1);
+            JSONObject e = new JSONObject();
+            e.put("label", label); e.put("bounds", b);
+            e.put("clickable", click); e.put("editable", edit);
+            now.put(base + "|" + occ, e);
+        }
+        // Compact numbered targets from the same snapshot (no 2nd scan,
+        // does not inflate targets_count).
+        StringBuilder compact = new StringBuilder();
+        compact.append(pkg).append("\n");
+        int tCount = 0;
+        for (int pass = 0; pass < 2 && tCount < cap; pass++) {
+            for (JSONObject e : now.values()) {
+                if (tCount >= cap) break;
+                boolean click = e.optBoolean("clickable", false);
+                boolean edit = e.optBoolean("editable", false);
+                String label = e.optString("label", "");
+                if (pass == 0 && !click && !edit) continue;
+                if (pass == 1 && (click || edit || label.isEmpty())) continue;
+                JSONArray b = e.optJSONArray("bounds");
+                tCount++;
+                compact.append(tCount).append("|")
+                        .append(label.replace("|", "/")).append("|")
+                        .append((b.optInt(0) + b.optInt(2)) / 2).append(",")
+                        .append((b.optInt(1) + b.optInt(3)) / 2).append("\n");
+            }
+        }
+        JSONArray added = new JSONArray(), removed = new JSONArray(),
+                changed = new JSONArray();
+        int addedTotal = 0, removedTotal = 0, changedTotal = 0;
+        long seq;
+        synchronized (diffLock) {
+            java.util.Map<String, JSONObject> prev =
+                    (reset || diffPrev == null)
+                            ? new java.util.LinkedHashMap<>() : diffPrev;
+            for (java.util.Map.Entry<String, JSONObject> en : now.entrySet()) {
+                JSONObject old = prev.get(en.getKey());
+                if (old == null) {
+                    addedTotal++;
+                    if (added.length() < cap) added.put(en.getValue());
+                } else if (!old.optString("label", "")
+                        .equals(en.getValue().optString("label", ""))) {
+                    changedTotal++;
+                    if (changed.length() < cap) {
+                        JSONObject c = new JSONObject();
+                        c.put("from", old.optString("label", ""));
+                        c.put("to", en.getValue().optString("label", ""));
+                        c.put("bounds", en.getValue().optJSONArray("bounds"));
+                        changed.put(c);
+                    }
+                }
+            }
+            for (java.util.Map.Entry<String, JSONObject> en : prev.entrySet()) {
+                if (!now.containsKey(en.getKey())) {
+                    removedTotal++;
+                    if (removed.length() < cap) removed.put(en.getValue());
+                }
+            }
+            diffPrev = now;
+            diffPrevPackage = pkg;
+            seq = ++diffSeq;
+        }
+        long quietMs = ReflexAccessibilityService.lastEventAt == 0
+                ? settleQuietMs
+                : System.currentTimeMillis()
+                        - ReflexAccessibilityService.lastEventAt;
+        JSONObject o = new JSONObject();
+        o.put("ok", true); o.put("seq", seq); o.put("package", pkg);
+        o.put("reset", reset);
+        o.put("added", added); o.put("removed", removed);
+        o.put("changed", changed);
+        o.put("added_total", addedTotal);
+        o.put("removed_total", removedTotal);
+        o.put("changed_total", changedTotal);
+        o.put("truncated", addedTotal > added.length()
+                || removedTotal > removed.length()
+                || changedTotal > changed.length());
+        o.put("targets_compact", compact.toString());
+        o.put("targets_count", tCount);
+        o.put("count", now.size());
+        o.put("scan_ms", snap.optLong("elapsed_ms", 0));
+        o.put("settled", quietMs >= settleQuietMs);
+        o.put("quiet_ms", quietMs);
+        o.put("ms", System.currentTimeMillis() - t0);
+        diffCount.incrementAndGet();
+        diffLastMs = o.optLong("ms", 0);
+        o.put("diff_count", diffCount.get());
+        return o;
+    }
+
+    private JSONObject routesStore() {
+        try {
+            String raw = getSharedPreferences("reflex_routes", MODE_PRIVATE)
+                    .getString("routes_json", "{}");
+            return new JSONObject(raw == null || raw.isEmpty() ? "{}" : raw);
+        } catch (Throwable e) { return new JSONObject(); }
+    }
+
+    private void routesSaveStore(JSONObject store) {
+        getSharedPreferences("reflex_routes", MODE_PRIVATE).edit()
+                .putString("routes_json", store.toString()).apply();
+    }
+
+    private Object substituteParams(Object v, JSONObject params) throws Exception {
+        if (v instanceof String) {
+            String out = (String) v;
+            java.util.Iterator<String> keys = params.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                out = out.replace("{{" + k + "}}",
+                        String.valueOf(params.opt(k)));
+            }
+            return out;
+        }
+        if (v instanceof JSONObject) {
+            JSONObject src = (JSONObject) v;
+            JSONObject out = new JSONObject();
+            java.util.Iterator<String> keys = src.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                out.put(k, substituteParams(src.opt(k), params));
+            }
+            return out;
+        }
+        if (v instanceof JSONArray) {
+            JSONArray src = (JSONArray) v;
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < src.length(); i++)
+                out.put(substituteParams(src.opt(i), params));
+            return out;
+        }
+        return v;
+    }
+
+    /** POST /route: save/list/delete/replay a Muse plan as a program.
+     *  Replay verifies the start signature before any tap, substitutes
+     *  {{param}} in step strings, runs the Plan2 machinery, then
+     *  verifies end_must_have. No visible UI; deterministic replay. */
+    private JSONObject routeEndpoint(ReflexAccessibilityService a11y,
+                                     JSONObject req) throws Exception {
+        String action = req.optString("action", "list").trim().toLowerCase();
+        if (!routeMemoryEnabled() && !action.equals("list")) {
+            JSONObject off = new JSONObject();
+            off.put("ok", false);
+            off.put("error", "route memory is OFF (turn on in Muse Reflex > Fast Mode)");
+            return off;
+        }
+        String name = req.optString("name", "").trim();
+        JSONObject o = new JSONObject();
+        synchronized (routeLock) {
+            JSONObject store = routesStore();
+            if (action.equals("save")) {
+                JSONArray steps = req.optJSONArray("steps");
+                if (name.isEmpty() || steps == null) {
+                    o.put("ok", false);
+                    o.put("error", "route save needs name and steps[]");
+                    return o;
+                }
+                JSONObject route = new JSONObject();
+                route.put("name", name);
+                route.put("signature", req.optJSONObject("signature") == null
+                        ? new JSONObject() : req.optJSONObject("signature"));
+                route.put("params", req.optJSONObject("params") == null
+                        ? new JSONObject() : req.optJSONObject("params"));
+                route.put("steps", steps);
+                route.put("end_must_have",
+                        req.optJSONArray("end_must_have") == null
+                                ? new JSONArray()
+                                : req.optJSONArray("end_must_have"));
+                if (req.has("guards")) route.put("guards", req.optJSONArray("guards"));
+                if (req.has("guards_enabled"))
+                    route.put("guards_enabled", req.optBoolean("guards_enabled", true));
+                if (req.has("deadline_ms"))
+                    route.put("deadline_ms", req.optLong("deadline_ms", 60000));
+                route.put("saved_at", System.currentTimeMillis());
+                store.put(name, route);
+                routesSaveStore(store);
+                routeSaveCount.incrementAndGet();
+                o.put("ok", true); o.put("action", "save");
+                o.put("name", name); o.put("steps", steps.length());
+                o.put("route_save_count", routeSaveCount.get());
+                return o;
+            }
+            if (action.equals("list")) {
+                JSONArray routes = new JSONArray();
+                java.util.Iterator<String> keys = store.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    JSONObject r = store.optJSONObject(k);
+                    if (r == null) continue;
+                    JSONObject m = new JSONObject();
+                    m.put("name", k);
+                    m.put("signature", r.optJSONObject("signature"));
+                    m.put("steps", r.optJSONArray("steps") == null
+                            ? 0 : r.optJSONArray("steps").length());
+                    m.put("end_must_have", r.optJSONArray("end_must_have"));
+                    m.put("saved_at", r.optLong("saved_at", 0));
+                    m.put("replay_count", r.optLong("replay_count", 0));
+                    m.put("miss_count", r.optLong("miss_count", 0));
+                    m.put("last_replay_at", r.optLong("last_replay_at", 0));
+                    m.put("last_ok", r.optBoolean("last_ok", false));
+                    routes.put(m);
+                }
+                o.put("ok", true); o.put("action", "list");
+                o.put("routes", routes); o.put("count", routes.length());
+                return o;
+            }
+            if (action.equals("delete")) {
+                boolean existed = store.has(name);
+                store.remove(name);
+                routesSaveStore(store);
+                o.put("ok", existed); o.put("action", "delete");
+                o.put("name", name);
+                if (!existed) o.put("error", "unknown route: " + name);
+                return o;
+            }
+            if (!action.equals("replay")) {
+                o.put("ok", false);
+                o.put("error", "unknown route action: " + action);
+                return o;
+            }
+            JSONObject route = store.optJSONObject(name);
+            if (route == null) {
+                o.put("ok", false); o.put("error", "unknown route: " + name);
+                return o;
+            }
+            if (a11y == null) {
+                o.put("ok", false);
+                o.put("error", "accessibility not enabled");
+                return o;
+            }
+            long t0 = System.currentTimeMillis();
+            JSONObject params = new JSONObject();
+            JSONObject storedParams = route.optJSONObject("params");
+            if (storedParams != null) {
+                java.util.Iterator<String> keys = storedParams.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next(); params.put(k, storedParams.opt(k));
+                }
+            }
+            JSONObject reqParams = req.optJSONObject("params");
+            if (reqParams != null) {
+                java.util.Iterator<String> keys = reqParams.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next(); params.put(k, reqParams.opt(k));
+                }
+            }
+            JSONObject sig = route.optJSONObject("signature");
+            if (sig == null) sig = new JSONObject();
+            JSONObject snap = a11y.screenJson();
+            String actualPkg = snap.optString("package", a11y.foregroundPackage);
+            java.util.Set<String> labels = plan2Labels(snap);
+            JSONArray missing = new JSONArray();
+            String wantPkg = sig.optString("package", "").trim();
+            if (!wantPkg.isEmpty() && !wantPkg.equals(actualPkg))
+                missing.put("package:" + wantPkg);
+            JSONArray mustHave = sig.optJSONArray("must_have");
+            if (mustHave != null) for (int i = 0; i < mustHave.length(); i++) {
+                String want = mustHave.optString(i, "");
+                if (!want.trim().isEmpty() && !labelsContain(labels, want))
+                    missing.put(want);
+            }
+            if (missing.length() > 0) {
+                routeMissCount.incrementAndGet();
+                o.put("ok", false); o.put("ev", "miss");
+                o.put("action", "replay"); o.put("route", name);
+                o.put("error", "route signature mismatch");
+                o.put("expected", sig);
+                o.put("actual_package", actualPkg);
+                o.put("missing", missing);
+                o.put("completed_steps", 0);
+                o.put("stuck", false);
+                o.put("diff", plan2Diff(a11y, labels));
+                o.put("route_miss_count", routeMissCount.get());
+                o.put("ms", System.currentTimeMillis() - t0);
+                return o;
+            }
+            JSONArray steps = (JSONArray) substituteParams(
+                    route.optJSONArray("steps") == null
+                            ? new JSONArray() : route.optJSONArray("steps"),
+                    params);
+            JSONObject plan = new JSONObject();
+            plan.put("plan_id", "route-" + name);
+            plan.put("steps", steps);
+            plan.put("deadline_ms", req.optLong("deadline_ms",
+                    route.optLong("deadline_ms", 60000)));
+            if (req.has("guards")) plan.put("guards", req.optJSONArray("guards"));
+            else if (route.has("guards")) plan.put("guards", route.optJSONArray("guards"));
+            if (req.has("guards_enabled"))
+                plan.put("guards_enabled", req.optBoolean("guards_enabled", true));
+            else if (route.has("guards_enabled"))
+                plan.put("guards_enabled", route.optBoolean("guards_enabled", true));
+            JSONArray events = new JSONArray();
+            JSONObject done = executePlan2(a11y, plan, ev -> events.put(ev));
+            JSONArray endMust = route.optJSONArray("end_must_have");
+            JSONArray missingEnd = new JSONArray();
+            if (endMust != null && endMust.length() > 0) {
+                java.util.Set<String> endLabels =
+                        plan2Labels(a11y.screenJson());
+                for (int i = 0; i < endMust.length(); i++) {
+                    String want = endMust.optString(i, "");
+                    // End labels may use {{param}} too.
+                    want = String.valueOf(substituteParams(want, params));
+                    if (!want.trim().isEmpty()
+                            && !labelsContain(endLabels, want))
+                        missingEnd.put(want);
+                }
+            }
+            boolean ok = done != null && done.optBoolean("ok", false)
+                    && missingEnd.length() == 0;
+            if (ok) routeReplayCount.incrementAndGet();
+            else routeMissCount.incrementAndGet();
+            route.put("replay_count", route.optLong("replay_count", 0) + (ok ? 1 : 0));
+            route.put("miss_count", route.optLong("miss_count", 0) + (ok ? 0 : 1));
+            route.put("last_replay_at", System.currentTimeMillis());
+            route.put("last_ok", ok);
+            routesSaveStore(store);
+            o.put("ok", ok); o.put("action", "replay");
+            o.put("route", name);
+            o.put("events", events);
+            o.put("completed_steps",
+                    done == null ? 0 : done.optInt("completed_steps", 0));
+            o.put("actual_package", a11y.foregroundPackage);
+            o.put("expected_end", endMust == null ? new JSONArray() : endMust);
+            o.put("missing_end", missingEnd);
+            o.put("route_replay_count", routeReplayCount.get());
+            o.put("route_miss_count", routeMissCount.get());
+            o.put("ms", System.currentTimeMillis() - t0);
+            return o;
+        }
+    }
+
+    private JSONObject plan2Expected(JSONObject step) {
+        JSONObject e = new JSONObject();
+        try {
+            if (step == null) return e;
+            e.put("op", step.optString("op", step.optString("type", "")));
+            for (String k : new String[]{"name", "text", "contains",
+                    "name_contains", "pkg", "package", "url", "tag"}) {
+                String v = step.optString(k, "");
+                if (!v.isEmpty()) e.put(k, v);
+            }
+            if (step.has("any")) e.put("any", step.optJSONArray("any"));
+            if (step.has("n")) e.put("n", step.optInt("n", 0));
+        } catch (Throwable ignored) {}
+        return e;
+    }
+
+    // Wake on UI changes, with a bounded fallback for silent apps.
+    private static void awaitUi(long seq, long cap) throws InterruptedException {
+        if (cap <= 0) return;
+        long started = android.os.SystemClock.elapsedRealtime();
+        synchronized (ReflexAccessibilityService.eventLock) {
+            if (seq == ReflexAccessibilityService.eventSeq.get())
+                ReflexAccessibilityService.eventLock.wait(cap);
+        }
+        // Bound repeated scans during event storms to roughly one per frame.
+        long gap = Math.min(16L, cap) - (android.os.SystemClock.elapsedRealtime() - started);
+        if (gap > 0) Thread.sleep(gap);
+    }
+
+    private static String visibleLabels(JSONArray nodes) {
+        StringBuilder labels = new StringBuilder();
+        if (nodes != null) for (int i = 0; i < nodes.length(); i++) {
+            JSONObject node = nodes.optJSONObject(i);
+            if (node == null) continue;
+            String text = node.optString("text", "").trim();
+            if (text.isEmpty()) text = node.optString("contentDescription", "").trim();
+            if (!text.isEmpty()) labels.append(text).append('|');
+        }
+        return labels.toString();
+    }
+
+    private boolean plan2WaitText(ReflexAccessibilityService a11y, JSONArray any,
+                                 long timeoutMs, long gen) throws Exception {
+        long deadline = System.currentTimeMillis() + Math.max(0, timeoutMs);
+        while (true) {
+            long uiVersion = ReflexAccessibilityService.eventSeq.get();
+            for (int i = 0; i < any.length(); i++) {
+                String s = any.optString(i, "");
+                if (!s.isEmpty() && a11y.findByText(s) != null) return true;
+            }
+            if (stopGen.get() != gen) return false;
+            if (System.currentTimeMillis() >= deadline) return false;
+            awaitUi(uiVersion, Math.min(80L, deadline - System.currentTimeMillis()));
+        }
+    }
+
+    private JSONArray plan2Any(JSONObject step) {
+        JSONArray any = step.optJSONArray("any");
+        if (any != null && any.length() > 0) return any;
+        any = new JSONArray();
+        String s = step.optString("contains",
+                step.optString("text", step.optString("name", "")));
+        if (!s.isEmpty()) any.put(s);
+        return any;
+    }
+
+    private boolean plan2Settle(ReflexAccessibilityService a11y, long timeoutMs,
+                                long quietMs, long gen) throws Exception {
+        long deadline = System.currentTimeMillis() + Math.max(0, timeoutMs);
+        long lastHash = screenHash(a11y.screenJson(), false);
+        long quietSince = System.currentTimeMillis();
+        while (true) {
+            Thread.sleep(80);
+            long h = screenHash(a11y.screenJson(), false);
+            long now = System.currentTimeMillis();
+            if (h != lastHash) { lastHash = h; quietSince = now; }
+            if (now - quietSince >= quietMs) return true;
+            if (stopGen.get() != gen) return false;
+            if (now >= deadline) return false;
+        }
+    }
+
+    /** Execute one plan2 step (no fallback handling here). */
+    private JSONObject plan2Step(ReflexAccessibilityService a11y, JSONObject step,
+                                 JSONObject ctx) throws Exception {
+        JSONObject r = new JSONObject();
+        String op = step.optString("op", step.optString("type", ""));
+        r.put("op", op);
+        long gen = ctx.optLong("gen", stopGen.get());
+        long timeout = step.optLong("timeout_ms", 4000);
+        boolean ok = false;
+        ReflexAccessibilityService.markAgentAction(1500);
+        try {
+            switch (op) {
+                case "open_app": {
+                    String pkg = step.optString("pkg", step.optString("package", ""));
+                    if (pkg.isEmpty() && !step.optString("name", "").isEmpty()) {
+                        String[] hit = resolveAppByName(step.optString("name"));
+                        if (hit != null) { pkg = hit[0]; r.put("label", hit[1]); }
+                    }
+                    r.put("package", pkg);
+                    Intent launch = pkg.isEmpty() ? null
+                            : getPackageManager().getLaunchIntentForPackage(pkg);
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(launch); ok = true;
+                    }
+                    break;
+                }
+                case "wait_text":
+                    ok = plan2WaitText(a11y, plan2Any(step), timeout, gen);
+                    break;
+                case "expect": case "assert_text": case "expect_text":
+                    ok = plan2WaitText(a11y, plan2Any(step),
+                            step.optLong("timeout_ms", 1500), gen);
+                    break;
+                case "tap_name": case "tap_text": {
+                    String name = step.optString("name", step.optString("text", "")).trim();
+                    r.put("name", name);
+                    if (name.isEmpty()) { r.put("error", "empty tap name"); break; }
+                    AccessibilityNodeInfo n = null;
+                    long dl = System.currentTimeMillis() + Math.max(0, timeout);
+                    while (n == null) {
+                        long uiVersion = ReflexAccessibilityService.eventSeq.get();
+                        n = a11y.findByText(name);
+                        if (n != null || System.currentTimeMillis() >= dl
+                                || stopGen.get() != gen) break;
+                        awaitUi(uiVersion, Math.min(80L, dl - System.currentTimeMillis()));
+                    }
+                    if (n != null && stopGen.get() == gen) {
+                        // verify_change steps must change the stable
+                        // screen or they miss (fallback then runs).
+                        boolean verify = step.optBoolean("verify_change", false);
+                        java.util.Set<String> before = null;
+                        String beforePkg = a11y.foregroundPackage;
+                        if (verify) {
+                            try { before = stableLabels(a11y.screenJson()); }
+                            catch (Throwable ignored) {}
+                        }
+                        humanGuard(step);
+                        boolean tapped = a11y.clickNode(n);
+                        lastTapAt = System.currentTimeMillis();
+                        ok = tapped;
+                        if (verify && tapped && before != null) {
+                            ok = false;
+                            long vdl = System.currentTimeMillis()
+                                    + Math.max(300, Math.min(6000,
+                                            step.optLong("verify_ms", 2500)));
+                            while (System.currentTimeMillis() < vdl
+                                    && stopGen.get() == gen) {
+                                awaitUi(ReflexAccessibilityService.eventSeq.get(),
+                                        Math.min(150L, vdl - System.currentTimeMillis()));
+                                if (stopGen.get() != gen) break;
+                                try {
+                                    java.util.Set<String> now =
+                                            stableLabels(a11y.screenJson());
+                                    int d = stableLabelDelta(before, now);
+                                    r.put("label_delta", d);
+                                    if (d > 0 || !beforePkg.equals(
+                                            a11y.foregroundPackage)) {
+                                        ok = true; break;
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                            r.put("screen_changed", ok);
+                            if (!ok) r.put("error",
+                                    "tap landed but screen did not change"
+                                    + " (plain text?): " + name);
+                        }
+                    }
+                    break;
+                }
+                case "tap_target": {
+                    JSONObject req = new JSONObject();
+                    req.put("n", step.optInt("n", 0));
+                    JSONObject t = tapTarget(a11y, req);
+                    r.put("label", t.optString("label", ""));
+                    ok = t.optBoolean("ok", false);
+                    break;
+                }
+                case "tap_target_fresh": {
+                    String want = step.optString("name_contains",
+                            step.optString("name", "")).trim().toLowerCase();
+                    // exact_label is a BOOLEAN. A string value (the
+                    // 2026-12-24 Slides mistake) means: exact-match
+                    // that string. Never silently substring-match.
+                    Object exObj = step.opt("exact_label");
+                    boolean exactLabel = exObj instanceof Boolean
+                            ? (Boolean) exObj : exObj != null;
+                    if (exObj instanceof String
+                            && !((String) exObj).trim().isEmpty())
+                        want = ((String) exObj).trim().toLowerCase();
+                    // Empty want would contains("")-match every target.
+                    if (want.isEmpty()) { r.put("error", "empty name_contains"); break; }
+                    JSONObject req = new JSONObject(); req.put("cap", 260);
+                    JSONObject t = targetsJson(a11y, req);
+                    JSONArray ts = t.optJSONArray("targets");
+                    int found = 0; String label = "";
+                    boolean skipExact = step.optBoolean("skip_exact", false);
+                    int minCy = step.optInt("min_cy", 0);
+                    if (ts != null) for (int i = 0; i < ts.length(); i++) {
+                        JSONObject cand = ts.optJSONObject(i);
+                        if (cand == null) continue;
+                        String cl = cand.optString("label", "");
+                        String clNorm = cl.trim().toLowerCase()
+                                .replace('+', ' ');
+                        String wantNorm = want.replace('+', ' ');
+                        if (exactLabel
+                                ? !(clNorm.equals(wantNorm)
+                                    || cl.trim().equalsIgnoreCase(want))
+                                : !(clNorm.contains(wantNorm)
+                                    || cl.toLowerCase().contains(want)))
+                            continue;
+                        if (minCy > 0 && cand.optInt("cy", 0) < minCy)
+                            continue;
+                        // Never tap the search field / suggestion chrome
+                        // when hunting a result (YouTube route failure).
+                        if (cand.optBoolean("editable", false)
+                                && !step.optBoolean("allow_editable", false))
+                            continue;
+                        if (cl.toLowerCase().startsWith("edit suggestion"))
+                            continue;
+                        if (skipExact && cl.trim().equalsIgnoreCase(want))
+                            continue;
+                        if (cand.optBoolean("clickable", false)) {
+                            found = cand.optInt("n"); label = cl; break;
+                        }
+                        if (found == 0) {
+                            found = cand.optInt("n"); label = cl;
+                        }
+                    }
+                    r.put("label", label); r.put("n", found);
+                    if (found > 0) {
+                        boolean verify = step.optBoolean(
+                                "verify_change", false);
+                        java.util.Set<String> before = null;
+                        String beforePkg = a11y.foregroundPackage;
+                        if (verify) {
+                            try { before = stableLabels(a11y.screenJson()); }
+                            catch (Throwable ignored) {}
+                        }
+                        JSONObject treq = new JSONObject(); treq.put("n", found);
+                        ok = tapTarget(a11y, treq).optBoolean("ok", false);
+                        if (verify && ok && before != null) {
+                            ok = false;
+                            long vdl = System.currentTimeMillis()
+                                    + Math.max(300, Math.min(6000,
+                                            step.optLong("verify_ms", 2500)));
+                            while (System.currentTimeMillis() < vdl
+                                    && stopGen.get() == gen) {
+                                awaitUi(ReflexAccessibilityService.eventSeq.get(),
+                                        Math.min(150L, vdl - System.currentTimeMillis()));
+                                if (stopGen.get() != gen) break;
+                                try {
+                                    int d = stableLabelDelta(before,
+                                            stableLabels(a11y.screenJson()));
+                                    r.put("label_delta", d);
+                                    if (d > 0 || !beforePkg.equals(
+                                            a11y.foregroundPackage)) {
+                                        ok = true; break;
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                            r.put("screen_changed", ok);
+                            if (!ok) r.put("error",
+                                    "tap landed but screen did not change"
+                                    + " (plain text?): " + label);
+                        }
+                    }
+                    break;
+                }
+                case "ocr_tap": {
+                    String want = step.optString("text", "").trim().toLowerCase();
+                    if (want.isEmpty()) { r.put("error", "empty ocr text"); break; }
+                    JSONObject ocr = ocrJson(a11y);
+                    JSONArray lines = ocr.optJSONArray("lines");
+                    if (lines != null) for (int i = 0; i < lines.length() && !ok; i++) {
+                        JSONObject ln = lines.optJSONObject(i);
+                        if (ln == null || !ln.optString("text", "")
+                                .toLowerCase().contains(want)) continue;
+                        JSONArray b = ln.optJSONArray("bounds");
+                        if (b == null || b.length() < 4) continue;
+                        int cx = (b.optInt(0) + b.optInt(2)) / 2;
+                        int cy = (b.optInt(1) + b.optInt(3)) / 2;
+                        humanGuard(step);
+                        ok = a11y.gesture(cx, cy, cx, cy, 60);
+                        lastTapAt = System.currentTimeMillis();
+                        r.put("ocr_text", ln.optString("text", ""));
+                    }
+                    break;
+                }
+                case "tap_xy": {
+                    humanGuard(step);
+                    float x = (float) step.optDouble("x", 0);
+                    float y = (float) step.optDouble("y", 0);
+                    ok = a11y.gesture(x, y, x, y, step.optLong("duration_ms", 60));
+                    lastTapAt = System.currentTimeMillis();
+                    break;
+                }
+                case "assert_focused": {
+                    // Prove focus is in the named field BEFORE typing
+                    // (Sheets Name Box failure: "A1" typed into a cell
+                    // because focus was never verified).
+                    String wantF = step.optString("name_contains",
+                            step.optString("name", "")).trim()
+                            .toLowerCase();
+                    AccessibilityNodeInfo ff = a11y.findFocusedEditable();
+                    String fl = "";
+                    if (ff != null) {
+                        CharSequence ft = ff.getText();
+                        CharSequence fd = ff.getContentDescription();
+                        fl = ((ft == null ? "" : ft.toString()) + " "
+                                + (fd == null ? "" : fd.toString()))
+                                .trim();
+                        r.put("focused_label", fl);
+                        r.put("focused_class", ff.getClassName() == null
+                                ? "" : ff.getClassName().toString());
+                    }
+                    ok = ff != null && (wantF.isEmpty()
+                            || fl.toLowerCase().contains(wantF));
+                    if (!ok) r.put("error",
+                            "focus not in named field: want " + wantF
+                            + " focused=" + fl);
+                    break;
+                }
+                case "type": case "type_text": {
+                    String text = step.optString("text", "");
+                    String via = step.optString("via", "set_text");
+                    AccessibilityNodeInfo f = a11y.findFocusedEditable();
+                    String reqFocus = step.optString(
+                            "require_focus_contains", "").trim()
+                            .toLowerCase();
+                    if (!reqFocus.isEmpty()) {
+                        String fl = "";
+                        if (f != null) {
+                            CharSequence ft = f.getText();
+                            CharSequence fd = f.getContentDescription();
+                            fl = ((ft == null ? "" : ft.toString()) + " "
+                                    + (fd == null ? "" : fd.toString()))
+                                    .trim().toLowerCase();
+                        }
+                        if (f == null || !fl.contains(reqFocus)) {
+                            r.put("error", "refusing to type: focus is '"
+                                    + fl + "', need '" + reqFocus + "'");
+                            break;
+                        }
+                    }
+                    if (!via.equals("paste") && f != null && a11y.setText(f, text)) {
+                        ok = true; r.put("via_used", "set_text");
+                    } else {
+                        ClipboardManager cm = (ClipboardManager)
+                                getSystemService(Context.CLIPBOARD_SERVICE);
+                        cm.setPrimaryClip(ClipData.newPlainText("reflex", text));
+                        if (f == null) f = a11y.findFocusedEditable();
+                        if (f != null) {
+                            ok = f.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                            r.put("via_used", "paste");
+                        }
+                    }
+                    r.put("chars", text.length());
+                    // verify_text is real now (gate required it, Java
+                    // ignored it): read back a label containing it.
+                    String verifyText = step.optString("verify_text", "")
+                            .trim();
+                    if (ok && !verifyText.isEmpty()) {
+                        long vdl = System.currentTimeMillis()
+                                + Math.max(500, Math.min(6000,
+                                        step.optLong("verify_ms", 3000)));
+                        boolean seen = false;
+                        while (System.currentTimeMillis() < vdl && stopGen.get() == gen) {
+                            long verifySeq = ReflexAccessibilityService.eventSeq.get();
+                            if (a11y.findByText(verifyText) != null
+                                    || scanLabelBounds(a11y, verifyText,
+                                            false) != null) {
+                                seen = true; break;
+                            }
+                            awaitUi(verifySeq, Math.min(150L, vdl - System.currentTimeMillis()));
+                        }
+                        r.put("verify_text_seen", seen);
+                        if (!seen) {
+                            ok = false;
+                            r.put("error", "typed/pasted but verify_text "
+                                    + "not read back: " + verifyText);
+                        }
+                    }
+                    break;
+                }
+                case "key": {
+                    String action = step.optString("action", step.optString("key", ""));
+                    r.put("key", action);
+                    ok = globalAction(a11y, action);
+                    if (!ok) {
+                        String code = action.equals("enter") ? "66"
+                                : action.equals("search") ? "84"
+                                : action.equals("tab") ? "61" : "";
+                        if (!code.isEmpty()) {
+                            JSONObject req = new JSONObject();
+                            req.put("command", "input keyevent " + code);
+                            req.put("elevated", true); req.put("timeout_ms", 3000);
+                            ok = runShell(req).optBoolean("ok", false);
+                        }
+                    }
+                    break;
+                }
+                case "scroll": {
+                    JSONObject st = new JSONObject();
+                    st.put("type", "scroll"); st.put("dir", step.optString("dir", "down"));
+                    ok = runStep(a11y, st);
+                    break;
+                }
+                case "swipe":
+                    ok = a11y.gesture((float) step.optDouble("x1", 0),
+                            (float) step.optDouble("y1", 0),
+                            (float) step.optDouble("x2", 0),
+                            (float) step.optDouble("y2", 0),
+                            step.optLong("duration_ms", 300));
+                    break;
+                case "scroll_until": {
+                    String want = step.optString("text", "").trim();
+                    if (want.isEmpty()) { r.put("error", "empty scroll_until text"); break; }
+                    int max = Math.max(1, Math.min(30, step.optInt("max", 12)));
+                    for (int i = 0; i <= max && !ok; i++) {
+                        if (a11y.findByText(want) != null) { ok = true; r.put("scrolls", i); break; }
+                        if (i == max || stopGen.get() != gen) break;
+                        JSONObject st = new JSONObject();
+                        st.put("type", "scroll"); st.put("dir", step.optString("dir", "down"));
+                        runStep(a11y, st);
+                        plan2Settle(a11y, 1500, 200, gen);
+                    }
+                    break;
+                }
+                case "wait_settle":
+                    ok = plan2Settle(a11y, timeout,
+                            step.optLong("quiet_ms", settleQuietMs), gen);
+                    break;
+                case "wait_changed": {
+                    JSONObject st = new JSONObject();
+                    st.put("type", "wait_changed"); st.put("timeout_ms", timeout);
+                    if (step.has("since_hash")) st.put("since_hash", step.optString("since_hash"));
+                    ok = runStep(a11y, st);
+                    break;
+                }
+                case "wait_ms": {
+                    // Interruptible wait: logo stop lands within ~50ms,
+                    // not after the whole wait finishes.
+                    long waitEnd = System.currentTimeMillis()
+                            + Math.max(0, Math.min(30000, step.optLong("ms", 500)));
+                    while (System.currentTimeMillis() < waitEnd
+                            && stopGen.get() == gen)
+                        Thread.sleep(Math.min(50,
+                                Math.max(1, waitEnd - System.currentTimeMillis())));
+                    ok = stopGen.get() == gen;
+                    break;
+                }
+                case "if_text": {
+                    boolean present = plan2WaitText(a11y, plan2Any(step),
+                            step.optLong("timeout_ms", 800), gen);
+                    r.put("present", present);
+                    JSONArray branch = present ? step.optJSONArray("then")
+                            : step.optJSONArray("else");
+                    ok = true;
+                    if (branch != null) {
+                        JSONArray sub = new JSONArray();
+                        for (int i = 0; i < branch.length(); i++) {
+                            JSONObject sr = plan2Exec(a11y, branch.optJSONObject(i), ctx);
+                            sub.put(sr);
+                            if (!sr.optBoolean("ok", false)) { ok = false; break; }
+                        }
+                        r.put("branch", sub);
+                    }
+                    break;
+                }
+                case "emit": {
+                    JSONObject collected = ctx.optJSONObject("collected");
+                    if (collected == null) { collected = new JSONObject(); ctx.put("collected", collected); }
+                    String tag = step.optString("tag", "emit");
+                    JSONArray labels = new JSONArray();
+                    for (String l : plan2Labels(a11y.screenJson()))
+                        if (labels.length() < 40) labels.put(l);
+                    collected.put(tag, labels);
+                    collected.put(tag + "_package", a11y.foregroundPackage);
+                    r.put("tag", tag); ok = true;
+                    break;
+                }
+                case "shell": {
+                    JSONObject req = new JSONObject();
+                    req.put("command", step.optString("command", ""));
+                    req.put("elevated", step.optBoolean("elevated", true));
+                    req.put("timeout_ms", step.optLong("timeout_ms", 30000));
+                    JSONObject res = runShell(req);
+                    r.put("stdout", res.optString("stdout", "").length() > 2000
+                            ? res.optString("stdout", "").substring(0, 2000)
+                            : res.optString("stdout", ""));
+                    r.put("exit", res.optInt("exit", res.optInt("exit_code", -1)));
+                    ok = res.optBoolean("ok", false);
+                    String want = step.optString("expect_contains", "");
+                    if (ok && !want.isEmpty())
+                        ok = res.optString("stdout", "").contains(want);
+                    break;
+                }
+                case "panel": case "panel_open": case "panel_paste":
+                case "panel_type": case "panel_js": case "panel_scroll":
+                case "panel_focus": case "panel_close": {
+                    if (op.equals("panel_close")) {
+                        ok = closePanel().optBoolean("ok", true);
+                        break;
+                    }
+                    int idx = panelAgentIndex(step.optString("panel", "1"));
+                    if (idx < 0) { r.put("error", "bad panel"); break; }
+                    JSONObject req = new JSONObject(step.toString());
+                    if (op.equals("panel_open")) req.put("action", "open");
+                    else if (op.equals("panel_paste")) req.put("action", "paste");
+                    else if (op.equals("panel_type")) req.put("action", "type");
+                    else if (op.equals("panel_js")) req.put("action", "js");
+                    else if (op.equals("panel_scroll")) req.put("action", "scroll");
+                    else if (op.equals("panel_focus")) req.put("action", "focus");
+                    JSONObject res = runPanelAgentCommand(idx, req);
+                    r.put("panel", idx + 1);
+                    r.put("action", req.optString("action", "open"));
+                    if (res.has("url")) r.put("url", res.optString("url", ""));
+                    ok = res.optBoolean("ok", false);
+                    break;
+                }
+                case "open_url": {
+                    String url = step.optString("url", "");
+                    Intent view = new Intent(Intent.ACTION_VIEW,
+                            android.net.Uri.parse(url));
+                    String pkg = step.optString("pkg", step.optString("package", ""));
+                    if (!pkg.isEmpty()) view.setPackage(pkg);
+                    view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try { startActivity(view); ok = true; }
+                    catch (Throwable e) { r.put("error", String.valueOf(e)); }
+                    r.put("url", url);
+                    break;
+                }
+                case "drag": case "orbit": {
+                    // Slow stroke: canvas draw, 3D orbit/pan, slider drag.
+                    humanGuard(step);
+                    ok = a11y.gesture((float) step.optDouble("x1", 0),
+                            (float) step.optDouble("y1", 0),
+                            (float) step.optDouble("x2", 0),
+                            (float) step.optDouble("y2", 0),
+                            Math.max(50, step.optLong("duration_ms", 600)));
+                    lastTapAt = System.currentTimeMillis();
+                    break;
+                }
+                case "long_press_xy": {
+                    humanGuard(step);
+                    float x = (float) step.optDouble("x", 0);
+                    float y = (float) step.optDouble("y", 0);
+                    ok = a11y.gesture(x, y, x, y, step.optLong("duration_ms", 700));
+                    lastTapAt = System.currentTimeMillis();
+                    break;
+                }
+                case "long_press_name": {
+                    String lpName = step.optString("name",
+                            step.optString("text", "")).trim();
+                    if (lpName.isEmpty()) { r.put("error", "empty long_press name"); break; }
+                    AccessibilityNodeInfo n = a11y.findByText(lpName);
+                    if (n != null) {
+                        android.graphics.Rect b = new android.graphics.Rect();
+                        n.getBoundsInScreen(b);
+                        humanGuard(step);
+                        ok = a11y.gesture(b.centerX(), b.centerY(),
+                                b.centerX(), b.centerY(),
+                                step.optLong("duration_ms", 700));
+                        lastTapAt = System.currentTimeMillis();
+                    }
+                    break;
+                }
+                case "pinch": {
+                    // Two-finger zoom for canvas/3D/maps.
+                    int[] ds = a11y.displaySize();
+                    float cx = (float) step.optDouble("cx", ds[0] / 2.0);
+                    float cy = (float) step.optDouble("cy", ds[1] / 2.0);
+                    float from = (float) step.optDouble("from", 120);
+                    float to = (float) step.optDouble("to", 420);
+                    long dur = Math.max(100, step.optLong("duration_ms", 500));
+                    android.graphics.Path p1 = new android.graphics.Path();
+                    p1.moveTo(cx - from, cy); p1.lineTo(cx - to, cy);
+                    android.graphics.Path p2 = new android.graphics.Path();
+                    p2.moveTo(cx + from, cy); p2.lineTo(cx + to, cy);
+                    android.accessibilityservice.GestureDescription.Builder gb =
+                            new android.accessibilityservice.GestureDescription.Builder();
+                    gb.addStroke(new android.accessibilityservice
+                            .GestureDescription.StrokeDescription(p1, 0, dur));
+                    gb.addStroke(new android.accessibilityservice
+                            .GestureDescription.StrokeDescription(p2, 0, dur));
+                    final java.util.concurrent.CountDownLatch latch =
+                            new java.util.concurrent.CountDownLatch(1);
+                    final boolean[] done = {false};
+                    boolean sent = a11y.dispatchGesture(gb.build(),
+                            new android.accessibilityservice.AccessibilityService
+                                    .GestureResultCallback() {
+                                public void onCompleted(android.accessibilityservice
+                                        .GestureDescription g) {
+                                    done[0] = true; latch.countDown();
+                                }
+                                public void onCancelled(android.accessibilityservice
+                                        .GestureDescription g) { latch.countDown(); }
+                            }, null);
+                    if (sent) latch.await(dur + 2000,
+                            java.util.concurrent.TimeUnit.MILLISECONDS);
+                    ok = done[0];
+                    break;
+                }
+                case "file_write": {
+                    JSONObject req = new JSONObject();
+                    req.put("path", step.optString("path", ""));
+                    if (step.has("base64")) req.put("base64", step.optString("base64"));
+                    else req.put("text", step.optString("text", ""));
+                    JSONObject res = writeFile(req);
+                    r.put("path", res.optString("path", ""));
+                    r.put("size", res.optLong("size", 0));
+                    ok = res.optBoolean("ok", false);
+                    if (!ok) r.put("error", res.optString("error", ""));
+                    break;
+                }
+                case "clipboard_set": {
+                    ClipboardManager cm = (ClipboardManager)
+                            getSystemService(Context.CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(ClipData.newPlainText("reflex",
+                            step.optString("text", "")));
+                    ok = true;
+                    break;
+                }
+                case "repeat": {
+                    int times = Math.max(1, Math.min(200, step.optInt("times", 1)));
+                    JSONArray subSteps = step.optJSONArray("steps");
+                    ok = subSteps != null;
+                    int ran = 0;
+                    if (subSteps != null) for (int t = 0; t < times && ok; t++) {
+                        if (stopGen.get() != gen) { ok = false; break; }
+                        for (int i = 0; i < subSteps.length(); i++) {
+                            JSONObject sr = plan2Exec(a11y,
+                                    subSteps.optJSONObject(i), ctx);
+                            ran++;
+                            if (!sr.optBoolean("ok", false)) { ok = false; break; }
+                        }
+                    }
+                    r.put("ran", ran);
+                    break;
+                }
+                case "collect_targets": {
+                    JSONObject collected = ctx.optJSONObject("collected");
+                    if (collected == null) { collected = new JSONObject(); ctx.put("collected", collected); }
+                    JSONObject req = new JSONObject();
+                    req.put("compact", true); req.put("cap", step.optInt("cap", 80));
+                    JSONObject t = targetsJson(a11y, req);
+                    collected.put(step.optString("tag", "targets"),
+                            t.optString("compact", ""));
+                    ok = true;
+                    break;
+                }
+                default:
+                    r.put("error", "unknown op: " + op);
+                    ok = false;
+            }
+        } finally {
+            ReflexAccessibilityService.markAgentAction(800);
+        }
+        r.put("ok", ok);
+        return r;
+    }
+
+    /** One step with its fallback chain; first success wins. */
+    private JSONObject plan2Exec(ReflexAccessibilityService a11y, JSONObject step,
+                                 JSONObject ctx) throws Exception {
+        if (step == null) {
+            JSONObject r = new JSONObject(); r.put("ok", false);
+            r.put("error", "null step"); return r;
+        }
+        long t0 = System.currentTimeMillis();
+        JSONObject r = plan2Step(a11y, step, ctx);
+        if (!r.optBoolean("ok", false)) {
+            JSONArray fb = step.optJSONArray("fallback");
+            if (fb != null) for (int i = 0; i < fb.length(); i++) {
+                if (stopGen.get() != ctx.optLong("gen", stopGen.get())) break;
+                JSONObject fr = plan2Step(a11y, fb.optJSONObject(i), ctx);
+                fr.put("fallback_index", i);
+                if (fr.optBoolean("ok", false)) {
+                    fr.put("recovered_from", r.optString("op", ""));
+                    r = fr; break;
+                }
+                r.put("fallback_" + i, fr);
+            }
+        }
+        r.put("ms", System.currentTimeMillis() - t0);
+        return r;
+    }
+
+    /** POST /plan2: NDJSON events step_ok / guard / miss / done. */
+    private void streamPlan2(ReflexAccessibilityService a11y, JSONObject plan,
+                             OutputStream out) throws Exception {
+        writeChunkedHead(out);
+        try {
+            executePlan2(a11y, plan, ev -> {
+                try {
+                    writeChunk(out, (ev.toString() + "\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                } catch (Exception e) { throw new RuntimeException(e); }
+            });
+        } finally {
+            try { writeChunk(out, new byte[0]); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Plan2 core shared by /plan2 streaming and /route replay.
+     *  Guards (10.75, invisible under Plan2): before each step, tap a
+     *  present clickable guard label (safe defaults Skip ad/Skip Ads/
+     *  Not now; Allow/Delete/Send/Cancel are never guard-tapped).
+     *  Guard checks reuse the plan-start snapshot and only rescan when
+     *  an accessibility event says the screen changed, so a quiet
+     *  screen costs no extra scan per step. Miss events carry a
+     *  problem packet: expected, completed_steps, actual_package,
+     *  diff+targets_compact, stuck flag. Stop generation is checked
+     *  between steps and inside waits, as before. */
+    private JSONObject executePlan2(ReflexAccessibilityService a11y,
+                                    JSONObject plan,
+                                    java.util.function.Consumer<JSONObject> sink)
+            throws Exception {
+        long planT0 = System.currentTimeMillis();
+        long gen = stopGen.get();
+        plan2Count.incrementAndGet(); plan2Active.incrementAndGet();
+        showToolIndicator("plan2 running");
+        plan2LastAt = planT0;
+        JSONObject done = null;
+        try {
+            JSONArray steps = plan.optJSONArray("steps");
+            if (steps == null) steps = new JSONArray();
+            long deadline = planT0 + Math.max(1000,
+                    Math.min(300000, plan.optLong("deadline_ms", 60000)));
+            int resumeFrom = Math.max(0, plan.optInt("resume_from", 0));
+            JSONObject ctx = new JSONObject();
+            ctx.put("gen", gen);
+            ctx.put("collected", new JSONObject());
+            JSONObject startSnap = null;
+            java.util.Set<String> startLabels;
+            try {
+                startSnap = a11y.screenJson();
+                startLabels = plan2Labels(startSnap);
+            } catch (Throwable e) {
+                startLabels = new java.util.LinkedHashSet<>();
+            }
+            // Guard list: plan-provided or safe defaults.
+            boolean guardsEnabled = plan.optBoolean("guards_enabled", true);
+            java.util.List<String> guards = new java.util.ArrayList<>();
+            JSONArray guardArr = plan.optJSONArray("guards");
+            if (guardArr == null) {
+                guards.addAll(SAFE_GUARDS);
+            } else {
+                for (int gi = 0; gi < guardArr.length(); gi++) {
+                    String g = guardArr.optString(gi, "").trim();
+                    String gl = g.toLowerCase();
+                    if (g.isEmpty() || gl.equals("allow") || gl.equals("delete")
+                            || gl.equals("send") || gl.equals("cancel")
+                            || gl.startsWith("allow ") || gl.startsWith("delete ")
+                            || gl.startsWith("send ") || gl.startsWith("cancel "))
+                        continue;
+                    guards.add(g);
+                }
+            }
+            JSONObject guardSnap = startSnap;
+            long guardEventAt = ReflexAccessibilityService.lastEventAt;
+            int guardChecks = 0; long guardCheckMs = 0; int guardsFired = 0;
+            boolean chunkMode = prefBool(this, "guarded_chunk", true)
+                    && plan.optBoolean("chunk", false);
+            if (!chunkMode) for (int ci = 0; ci < steps.length(); ci++) {
+                JSONObject cs = steps.optJSONObject(ci);
+                if (cs != null && cs.optJSONObject("pre") != null
+                        && prefBool(this, "guarded_chunk", true)) {
+                    chunkMode = true; break;
+                }
+            }
+            if (chunkMode) chunkCount.incrementAndGet();
+            JSONObject hello = new JSONObject();
+            hello.put("ev", "plan_start");
+            hello.put("chunk", chunkMode);
+            hello.put("plan_id", plan.optString("plan_id", ""));
+            hello.put("steps", steps.length());
+            hello.put("resume_from", resumeFrom);
+            hello.put("guards_enabled", guardsEnabled);
+            sink.accept(hello);
+            java.util.HashSet<String> doneKeys = new java.util.HashSet<>();
+            boolean allOk = true; int missIndex = -1; boolean stopped = false;
+            int completedSteps = 0;
+            for (int i = 0; i < steps.length(); i++) {
+                if (stopGen.get() != gen) { stopped = true; allOk = false; break; }
+                JSONObject step = steps.optJSONObject(i);
+                String key = step == null ? "" : step.optString("key", "");
+                if (i < resumeFrom || (!key.isEmpty() && doneKeys.contains(key))) {
+                    JSONObject ev = new JSONObject();
+                    ev.put("ev", "step_skip"); ev.put("i", i); ev.put("key", key);
+                    sink.accept(ev);
+                    completedSteps++;
+                    continue;
+                }
+                if (System.currentTimeMillis() > deadline) {
+                    allOk = false; missIndex = i;
+                    JSONObject ev = new JSONObject();
+                    ev.put("ev", "miss"); ev.put("i", i);
+                    ev.put("error", "plan deadline exceeded");
+                    JSONObject diff = plan2Diff(a11y, startLabels);
+                    ev.put("diff", diff);
+                    ev.put("expected", plan2Expected(step));
+                    ev.put("completed_steps", completedSteps);
+                    ev.put("actual_package", diff.optString("package",
+                            a11y.foregroundPackage));
+                    ev.put("stuck", false);
+                    sink.accept(ev);
+                    break;
+                }
+                // Automatic guards before the step (max 3 popups).
+                if (guardsEnabled && !guards.isEmpty() && step != null) {
+                    String stepTarget = step.optString("name",
+                            step.optString("text", "")).trim();
+                    for (int gTry = 0; gTry < 3; gTry++) {
+                        if (stopGen.get() != gen) break;
+                        long gc0 = System.currentTimeMillis();
+                        if (guardSnap == null
+                                || ReflexAccessibilityService.lastEventAt
+                                        != guardEventAt) {
+                            try { guardSnap = a11y.screenJson(); }
+                            catch (Throwable e) { guardSnap = null; }
+                            guardEventAt =
+                                    ReflexAccessibilityService.lastEventAt;
+                        }
+                        guardChecks++;
+                        JSONArray gNodes = guardSnap == null ? null
+                                : guardSnap.optJSONArray("nodes");
+                        JSONObject hit = guardHit(gNodes, guards,
+                                stepTarget);
+                        guardCheckMs += System.currentTimeMillis() - gc0;
+                        if (hit == null) break;
+                        boolean gOk = guardTapVerify(a11y, hit, guards);
+                        if (!gOk) break;
+                        guardCount.incrementAndGet();
+                        guardLast = hit.optString("label");
+                        guardsFired++;
+                        JSONObject gev = new JSONObject();
+                        gev.put("ev", "guard"); gev.put("i", i);
+                        gev.put("label", hit.optString("label"));
+                        gev.put("clickable",
+                                hit.optBoolean("clickable", false));
+                        gev.put("verified_gone", true);
+                        gev.put("guard_count", guardCount.get());
+                        sink.accept(gev);
+                        guardEventAt = -1; // force rescan before step
+                    }
+                    if (stopGen.get() != gen) {
+                        stopped = true; allOk = false; break;
+                    }
+                }
+                // 10.80 guarded chunk: precondition checked ON TABLET
+                // before this step runs. False = abort cleanly with the
+                // failed step + current screen; later steps never run.
+                JSONObject pre = (step == null || !chunkMode) ? null
+                        : step.optJSONObject("pre");
+                if (pre != null) {
+                    JSONObject preR = checkPrecondition(a11y, pre, gen);
+                    if (!preR.optBoolean("ok", false)) {
+                        chunkAbortCount.incrementAndGet();
+                        allOk = false; missIndex = i;
+                        JSONObject ev = new JSONObject();
+                        ev.put("ev", "miss"); ev.put("i", i);
+                        ev.put("op", step.optString("op", ""));
+                        ev.put("error", "precondition_failed");
+                        ev.put("aborted", true);
+                        ev.put("precondition", preR);
+                        JSONObject diff = plan2Diff(a11y, startLabels);
+                        ev.put("diff", diff);
+                        ev.put("expected", plan2Expected(step));
+                        ev.put("completed_steps", completedSteps);
+                        ev.put("actual_package",
+                                diff.optString("package",
+                                        a11y.foregroundPackage));
+                        ev.put("stuck", false);
+                        sink.accept(ev);
+                        break;
+                    }
+                    chunkStepsCount.incrementAndGet();
+                }
+                JSONObject r = plan2Exec(a11y, step, ctx);
+                boolean ok = r.optBoolean("ok", false);
+                if (ok && !key.isEmpty()) doneKeys.add(key);
+                if (ok) completedSteps++;
+                JSONObject ev = new JSONObject();
+                ev.put("ev", ok ? "step_ok" : "miss");
+                ev.put("i", i);
+                ev.put("op", r.optString("op", ""));
+                ev.put("ms", r.optLong("ms", 0));
+                ev.put("result", r);
+                if (!ok) {
+                    JSONObject diff = plan2Diff(a11y, startLabels);
+                    ev.put("diff", diff);
+                    JSONObject expected = plan2Expected(step);
+                    ev.put("expected", expected);
+                    ev.put("completed_steps", completedSteps);
+                    ev.put("actual_package", diff.optString("package",
+                            a11y.foregroundPackage));
+                    long hash = diff.optLong("label_hash", 0);
+                    String missKey = expected.toString();
+                    boolean unchanged = diff.optJSONArray("added") != null
+                            && diff.optJSONArray("added").length() == 0
+                            && diff.optJSONArray("removed") != null
+                            && diff.optJSONArray("removed").length() == 0;
+                    boolean stuck = unchanged
+                            || (missKey.equals(lastMissKey)
+                                    && hash == lastMissHash);
+                    ev.put("stuck", stuck);
+                    if (stuck) ev.put("stuck_reason", unchanged
+                            ? "screen unchanged from plan start"
+                            : "same label-set on retry of same step");
+                    lastMissKey = missKey; lastMissHash = hash;
+                    if (step != null && (step.optBoolean("optional", false)
+                            || step.optBoolean("continue_on_error", false)))
+                        ev.put("optional", true);
+                }
+                sink.accept(ev);
+                if (!ok && !(step != null && (step.optBoolean("optional", false)
+                        || step.optBoolean("continue_on_error", false)))) {
+                    allOk = false; missIndex = i; break;
+                }
+            }
+            if (allOk && !stopped) { lastMissKey = ""; lastMissHash = 0; }
+            done = new JSONObject();
+            done.put("ev", stopped ? "stopped" : "done");
+            done.put("ok", allOk && !stopped);
+            done.put("plan_id", plan.optString("plan_id", ""));
+            done.put("ms", System.currentTimeMillis() - planT0);
+            done.put("package", a11y.foregroundPackage);
+            done.put("completed_steps", completedSteps);
+            done.put("guard_count", guardCount.get());
+            done.put("guards_fired", guardsFired);
+            done.put("guard_checks", guardChecks);
+            done.put("chunk", chunkMode);
+            done.put("chunk_count", chunkCount.get());
+            done.put("chunk_abort_count", chunkAbortCount.get());
+            done.put("chunk_steps_count", chunkStepsCount.get());
+            done.put("guard_check_ms", guardCheckMs);
+            if (missIndex >= 0) done.put("miss_index", missIndex);
+            done.put("collected", ctx.optJSONObject("collected"));
+            sink.accept(done);
+            plan2LastResult = stopped ? "stopped" : allOk ? "ok" : "miss@" + missIndex;
+            return done;
+        } finally {
+            plan2Active.decrementAndGet();
+            plan2LastMs = System.currentTimeMillis() - planT0;
+        }
+    }
+
     // ---------- instant commands / fast check / safety gate ----------
     // Simple actions parsed and executed on-device with no planner
     // round-trip beyond the one HTTP call itself; local yes/no checks
@@ -3841,8 +10152,21 @@ public class ServerService extends Service {
     static volatile long lastStopAt = 0;
     /** Stop-all, also callable from the app UI button. */
     static long stopAll() {
+        taskStreamRunning = false;
+        taskWatchActive = false;
         long gen = stopGen.incrementAndGet();
         lastStopAt = System.currentTimeMillis();
+        // Hidden plans check the same generation between steps; mark
+        // sessions idle so status never claims work that was stopped.
+        try {
+            JSONObject st = HiddenDisplay.statusJson();
+            JSONArray arr = st.optJSONArray("sessions");
+            if (arr != null) for (int i = 0; i < arr.length(); i++) {
+                HiddenDisplay.Session hs =
+                        HiddenDisplay.get(arr.getJSONObject(i).optInt("slot"));
+                if (hs != null) hs.busy = false;
+            }
+        } catch (Throwable ignored) {}
         return gen;
     }
 
@@ -4057,143 +10381,6 @@ public class ServerService extends Service {
         return o;
     }
 
-    /** Fast local decision check: no screenshot, node tree only.
-     *  Params (query or JSON): text, since_hash, expect_package.
-     *  done = every supplied condition holds. */
-    private JSONObject fastCheck(ReflexAccessibilityService a11y,
-                                 Map<String, String> q, JSONObject req)
-            throws Exception {
-        long t0 = System.currentTimeMillis();
-        String text = req != null && req.has("text")
-                ? req.optString("text", "") : q.getOrDefault("text", "");
-        String sinceHash = req != null && req.has("since_hash")
-                ? req.optString("since_hash", "") : q.getOrDefault("since_hash", "");
-        String expectPkg = req != null && req.has("expect_package")
-                ? req.optString("expect_package", "")
-                : q.getOrDefault("expect_package", "");
-        JSONObject snap = a11y.screenJson();
-        long hash = screenHash(snap, false);
-        JSONObject o = new JSONObject();
-        o.put("ok", true);
-        o.put("package", snap.optString("package", a11y.foregroundPackage));
-        o.put("screen_hash", Long.toHexString(hash));
-        JSONArray nodes = snap.optJSONArray("nodes");
-        o.put("node_count", nodes == null ? 0 : nodes.length());
-        boolean done = true;
-        if (!text.isEmpty()) {
-            boolean present = false;
-            String needle = text.toLowerCase();
-            if (nodes != null) for (int i = 0; i < nodes.length(); i++) {
-                JSONObject n = nodes.optJSONObject(i);
-                if (n != null && (n.optString("text", "").toLowerCase().contains(needle)
-                        || n.optString("contentDescription", "")
-                                .toLowerCase().contains(needle))) {
-                    present = true; break;
-                }
-            }
-            o.put("text", text); o.put("text_present", present);
-            done = done && present;
-        }
-        if (!sinceHash.isEmpty()) {
-            boolean changed = !Long.toHexString(hash).equalsIgnoreCase(sinceHash.trim());
-            o.put("changed", changed);
-            done = done && changed;
-        }
-        if (!expectPkg.isEmpty()) {
-            boolean match = expectPkg.equals(o.optString("package"));
-            o.put("expect_package", expectPkg);
-            o.put("package_match", match);
-            done = done && match;
-        }
-        o.put("done", done);
-        long touch = ReflexAccessibilityService.lastUserTouchAt;
-        o.put("last_user_touch_at", touch);
-        o.put("ms_since_user_touch",
-                touch == 0 ? -1 : System.currentTimeMillis() - touch);
-        o.put("ms", System.currentTimeMillis() - t0);
-        checkCount.incrementAndGet();
-        checkLastAt = System.currentTimeMillis();
-        return o;
-    }
-
-    /** Fast Wait: poll readiness on-device (text present / screen
-     *  changed since a hash / package match) every poll_ms until done
-     *  or timeout, so the planner never sleeps a fixed guess. Same
-     *  conditions as /check. Returns waited_ms and poll count. */
-    private JSONObject fastWait(ReflexAccessibilityService a11y,
-                                Map<String, String> q, JSONObject req)
-            throws Exception {
-        String text = req != null && req.has("text")
-                ? req.optString("text", "") : q.getOrDefault("text", "");
-        String sinceHash = req != null && req.has("since_hash")
-                ? req.optString("since_hash", "") : q.getOrDefault("since_hash", "");
-        String expectPkg = req != null && req.has("expect_package")
-                ? req.optString("expect_package", "")
-                : q.getOrDefault("expect_package", "");
-        long timeoutMs = req != null && req.has("timeout_ms")
-                ? req.optLong("timeout_ms", 5000)
-                : intParam(q, "timeout_ms", 5000, 0, 60000);
-        timeoutMs = Math.max(0, Math.min(60000, timeoutMs));
-        long pollMs = req != null && req.has("poll_ms")
-                ? req.optLong("poll_ms", 100)
-                : intParam(q, "poll_ms", 100, 30, 2000);
-        pollMs = Math.max(30, Math.min(2000, pollMs));
-        long genAtStart = stopGen.get();
-        long t0 = System.currentTimeMillis();
-        long deadline = t0 + timeoutMs;
-        int polls = 0;
-        JSONObject last = null;
-        boolean done = false, stopped = false;
-        fastWaitActive.incrementAndGet();
-        try {
-            while (true) {
-                polls++;
-                JSONObject snap = a11y.screenJson();
-                long hash = screenHash(snap, false);
-                last = new JSONObject();
-                last.put("package", snap.optString("package", a11y.foregroundPackage));
-                last.put("screen_hash", Long.toHexString(hash));
-                done = true;
-                if (!text.isEmpty()) {
-                    boolean present = a11y.findByText(text) != null;
-                    last.put("text", text);
-                    last.put("text_present", present);
-                    done = done && present;
-                }
-                if (!sinceHash.isEmpty()) {
-                    boolean changed = !Long.toHexString(hash)
-                            .equalsIgnoreCase(sinceHash.trim());
-                    last.put("changed", changed);
-                    done = done && changed;
-                }
-                if (!expectPkg.isEmpty()) {
-                    boolean match = expectPkg.equals(last.optString("package"));
-                    last.put("expect_package", expectPkg);
-                    last.put("package_match", match);
-                    done = done && match;
-                }
-                if (done) break;
-                if (stopGen.get() != genAtStart) { stopped = true; break; }
-                long remain = deadline - System.currentTimeMillis();
-                if (remain <= 0) break;
-                Thread.sleep(Math.min(pollMs, remain));
-            }
-        } finally {
-            fastWaitActive.decrementAndGet();
-        }
-        long waited = System.currentTimeMillis() - t0;
-        fastWaitCount.incrementAndGet();
-        fastWaitLastMs = waited;
-        fastWaitLastAt = System.currentTimeMillis();
-        JSONObject o = last == null ? new JSONObject() : last;
-        o.put("ok", done);
-        o.put("done", done);
-        o.put("stopped", stopped);
-        o.put("waited_ms", waited);
-        o.put("polls", polls);
-        o.put("timeout_ms", timeoutMs);
-        return o;
-    }
 
     // ---------- Freefall-style streaming: /stream + /lines ----------
     // Ideas implemented natively in Reflex (no external code): a
@@ -4284,7 +10471,8 @@ public class ServerService extends Service {
         // Capture the first frame before sending the head, so a capture
         // failure still becomes a clean JSON 500 from route().
         long capT0 = System.currentTimeMillis();
-        android.graphics.Bitmap bmp = a11y.screenshotBitmap();
+        android.graphics.Bitmap bmp = (liveStreamEnabled() && LiveStream.active())
+                ? LiveStream.latestBitmap() : a11y.screenshotBitmap();
         long captureMs = System.currentTimeMillis() - capT0;
         long captureTs = capT0;
         int[] prevThumb = null;
@@ -4332,7 +10520,10 @@ public class ServerService extends Service {
             while (true) {
                 capT0 = System.currentTimeMillis();
                 try {
-                    bmp = a11y.screenshotBitmap();
+                    bmp = (liveStreamEnabled() && LiveStream.active())
+                            ? LiveStream.latestBitmap()
+                            : a11y.screenshotBitmap();
+                    if (bmp == null) throw new Exception("no live frame yet");
                     break;
                 } catch (Exception captureErr) {
                     if (System.currentTimeMillis() >= deadline) {
@@ -4363,6 +10554,20 @@ public class ServerService extends Service {
     // final {"done":true,...}. Stops at the first failed line unless
     // ?continue_on_error=1 (or the line itself sets continue_on_error).
 
+    /** Quoted segments of a plan line: click 0 "Send" -> [Send]. */
+    private java.util.List<String> quotedParts(String rest) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"([^\"]*)\"").matcher(rest);
+        while (m.find()) out.add(m.group(1));
+        return out;
+    }
+
+    /** OsmoDive loop plan format (10.74): one streamed plan, each line
+     *  runs as it arrives. click N "Name" = numbered tap, name-verified
+     *  in-loop (mismatch -> rescue). click 0 "Name" = future tap by
+     *  name: tablet polls every 60 ms, two agreeing reads, taps on
+     *  appearance. type 0 "Field" "text" = future type by name. */
     private JSONObject parseLineCommand(String raw) throws Exception {
         String line = raw.trim();
         if (line.isEmpty() || line.startsWith("#")) return null;
@@ -4405,8 +10610,18 @@ public class ServerService extends Service {
             case "assert": case "assert_text":
                 if (rest.isEmpty()) throw new Exception("assert needs text");
                 step.put("type", "assert_text"); step.put("text", rest); break;
-            case "type": case "type_text":
-                step.put("type", "type_text"); step.put("text", rest); break;
+            case "type": case "type_text": {
+                java.util.List<String> q = quotedParts(rest);
+                if (rest.startsWith("0 ") && q.size() >= 2) {
+                    step.put("type", "type_future");
+                    step.put("text", q.get(0));
+                    step.put("value", q.get(1));
+                    step.put("timeout_ms", 9000);
+                } else {
+                    step.put("type", "type_text"); step.put("text", rest);
+                }
+                break;
+            }
             case "key":
                 if (args.length < 1) throw new Exception("key needs an action");
                 step.put("type", "key"); step.put("action", args[0]); break;
@@ -4445,6 +10660,37 @@ public class ServerService extends Service {
             case "open_app":
                 if (args.length < 1) throw new Exception("open_app needs a package");
                 step.put("type", "open_app"); step.put("package", args[0]); break;
+            case "click": case "tap_target": {
+                if (args.length < 1) throw new Exception("click needs a target number");
+                int n = Integer.parseInt(args[0]);
+                java.util.List<String> q = quotedParts(rest);
+                String name = q.isEmpty() ? "" : q.get(0);
+                if (n == 0) {
+                    if (name.isEmpty()) throw new Exception(
+                            "click 0 needs a quoted name: click 0 \"Send\"");
+                    step.put("type", "tap_future");
+                    step.put("text", name);
+                    long to = 9000;
+                    String tail = rest.substring(rest.lastIndexOf('"') + 1).trim();
+                    if (!tail.isEmpty()) {
+                        try { to = Long.parseLong(tail.split("\\s+")[0]); }
+                        catch (Exception ignored) {}
+                    }
+                    step.put("timeout_ms", to);
+                } else {
+                    step.put("type", "tap_target");
+                    step.put("n", n);
+                    if (!name.isEmpty()) step.put("expect_name", name);
+                }
+                break;
+            }
+            case "tap_future": case "wait_tap":
+                if (rest.isEmpty()) throw new Exception("tap_future needs text");
+                step.put("type", "tap_future"); step.put("text", rest);
+                step.put("timeout_ms", 10000); break;
+            case "router":
+                if (rest.isEmpty()) throw new Exception("router needs a command");
+                step.put("type", "router"); step.put("command", rest); break;
             default:
                 throw new Exception("unknown command: " + cmd);
         }
@@ -4532,20 +10778,6 @@ public class ServerService extends Service {
                 return;
             }
             if (step == null) return; // blank / comment
-            String stepType = step.optString("type");
-            if ((stepType.equals("wait_text") || stepType.equals("wait_changed"))
-                    && !fastWaitEnabled()) {
-                JSONObject r = new JSONObject();
-                r.put("line", lineNo); r.put("cmd", stepType);
-                r.put("ok", false);
-                r.put("error", "fast wait is OFF"
-                        + " (turn on in Muse Reflex > Fast Mode)");
-                r.put("ms", 0);
-                executed++; allOk = false;
-                if (!continueOnError) stopped = true;
-                writeChunk(out, (r.toString() + "\n").getBytes(StandardCharsets.UTF_8));
-                return;
-            }
             if (dryRun) {
                 JSONObject r = new JSONObject();
                 r.put("line", lineNo); r.put("cmd", step.optString("type"));
@@ -4584,20 +10816,15 @@ public class ServerService extends Service {
                 r.put("error", String.valueOf(e));
             }
             r.put("ok", ok);
+            JSONObject detail = step.optJSONObject("_result");
+            if (detail != null) {
+                java.util.Iterator<String> dk = detail.keys();
+                while (dk.hasNext()) { String k = dk.next(); r.put(k, detail.opt(k)); }
+            }
             r.put("ms", System.currentTimeMillis() - s0);
             executed++;
             linesExecuted.incrementAndGet();
             linesLastAt = System.currentTimeMillis();
-            if (mode.equals("planner")) {
-                plannerLines.incrementAndGet();
-                plannerLastAt = System.currentTimeMillis();
-                String rawLine = raw.trim();
-                plannerLastLine = rawLine.length() > 80
-                        ? rawLine.substring(0, 80) : rawLine;
-            } else if (mode.equals("session")) {
-                sessionCommands.incrementAndGet();
-                sessionLastAt = System.currentTimeMillis();
-            }
             if (!ok) {
                 allOk = false;
                 if (!continueOnError && !step.optBoolean("continue_on_error", false))
@@ -4631,118 +10858,27 @@ public class ServerService extends Service {
             throws Exception {
         writeChunkedHead(out);
         enterFastMode(mode);
-        Thread frames = mode.equals("session")
-                ? startSessionFrames(a11y, q, out) : null;
         try {
             LineSession session = new LineSession(a11y, out, q, mode);
             if (body != null)
                 for (String raw : body.split("\n", -1)) session.feed(raw);
-            stopSessionFrames(frames);
             session.finish();
         } finally {
-            stopSessionFrames(frames);
             exitFastMode(mode);
         }
     }
 
     private void enterFastMode(String mode) {
-        if (mode.equals("planner")) {
-            plannerActive.incrementAndGet();
-            plannerSessions.incrementAndGet();
-            plannerLastAt = System.currentTimeMillis();
-        } else if (mode.equals("session")) {
-            sessionActive.incrementAndGet();
-            sessionTotal.incrementAndGet();
-            sessionStartedAt = System.currentTimeMillis();
-            sessionLastAt = sessionStartedAt;
-        } else {
-            linesActive.incrementAndGet();
+        linesActive.incrementAndGet();
+        showToolIndicator("lines running");
+        if (mode.equals("steps")) {
+            stepStreamCount.incrementAndGet();
+            stepStreamLastAt = System.currentTimeMillis();
         }
     }
 
     private void exitFastMode(String mode) {
-        if (mode.equals("planner")) plannerActive.decrementAndGet();
-        else if (mode.equals("session")) {
-            sessionActive.decrementAndGet();
-            sessionLastAt = System.currentTimeMillis();
-        } else linesActive.decrementAndGet();
-    }
-
-    private final java.util.Set<Thread> sessionFrameThreads =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-
-    /** Continuous Session frame pump: change-gated frames as NDJSON
-     *  events on the same connection that carries commands, so one
-     *  long-lived session both watches and acts. ?frames=0 disables,
-     *  ?w=&q=&interval_ms= tune it. Privacy Mode disables frames. */
-    private Thread startSessionFrames(ReflexAccessibilityService a11y,
-                                      Map<String, String> q, OutputStream out) {
-        String fv = q.getOrDefault("frames", "1");
-        boolean framesOn = !(fv.equals("0") || fv.equalsIgnoreCase("false"));
-        try {
-            JSONObject hello = new JSONObject();
-            hello.put("event", "session_start");
-            hello.put("mode", "session");
-            hello.put("frames", framesOn && !privacyMode());
-            if (privacyMode()) hello.put("frames_note", "disabled by Privacy Mode");
-            hello.put("started_at", sessionStartedAt);
-            writeChunk(out, (hello.toString() + "\n").getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) {}
-        if (!framesOn || privacyMode()) return null;
-        int w = intParam(q, "w", 700, 50, 2000);
-        int quality = intParam(q, "q", 55, 10, 95);
-        long intervalMs = intParam(q, "interval_ms", 300, 250, 2000);
-        long genAtStart = stopGen.get();
-        Thread t = new Thread(() -> {
-            int[] prevThumb = null;
-            while (!Thread.currentThread().isInterrupted()
-                    && stopGen.get() == genAtStart && continuousSession()) {
-                try {
-                    long capT0 = System.currentTimeMillis();
-                    android.graphics.Bitmap bmp = a11y.screenshotBitmap();
-                    int[] thumb = thumbPixels(bmp);
-                    double changed = changedFraction(prevThumb, thumb);
-                    if (prevThumb == null || changed > 0.001) {
-                        byte[] jpeg = a11y.jpegFromBitmap(bmp, w, quality);
-                        JSONObject ev = new JSONObject();
-                        ev.put("event", "frame");
-                        ev.put("seq", streamSeq.incrementAndGet());
-                        ev.put("ts", capT0);
-                        ev.put("hash", Long.toHexString(thumbHash(thumb)));
-                        ev.put("changed", Math.round(changed * 10000) / 10000.0);
-                        ev.put("capture_ms", System.currentTimeMillis() - capT0);
-                        ev.put("jpeg_b64", android.util.Base64.encodeToString(
-                                jpeg, android.util.Base64.NO_WRAP));
-                        writeChunk(out, (ev.toString() + "\n")
-                                .getBytes(StandardCharsets.UTF_8));
-                        prevThumb = thumb;
-                        sessionFrames.incrementAndGet();
-                        streamFramesSent.incrementAndGet();
-                        streamLastFrameAt = System.currentTimeMillis();
-                        sessionLastAt = streamLastFrameAt;
-                    }
-                    Thread.sleep(intervalMs);
-                } catch (InterruptedException e) {
-                    break;
-                } catch (Exception e) {
-                    // Capture throttled or client gone: brief pause, retry
-                    // unless the session itself has ended.
-                    try { Thread.sleep(300); }
-                    catch (InterruptedException ie) { break; }
-                }
-            }
-            sessionFrameThreads.remove(Thread.currentThread());
-        }, "reflex-session-frames");
-        t.setDaemon(true);
-        sessionFrameThreads.add(t);
-        t.start();
-        return t;
-    }
-
-    private void stopSessionFrames(Thread t) {
-        if (t == null) return;
-        t.interrupt();
-        try { t.join(600); } catch (InterruptedException ignored) {}
+        linesActive.decrementAndGet();
     }
 
     /** Chunked body: duplex — read a chunk, run every complete line in
@@ -4756,8 +10892,6 @@ public class ServerService extends Service {
         sock.setSoTimeout(120000);
         writeChunkedHead(out);
         enterFastMode(mode);
-        Thread frames = mode.equals("session")
-                ? startSessionFrames(a11y, q, out) : null;
         try {
         LineSession session = new LineSession(a11y, out, q, mode);
         ByteArrayOutputStream pending = new ByteArrayOutputStream();
@@ -4798,10 +10932,8 @@ public class ServerService extends Service {
         }
         if (pending.size() > 0)
             session.feed(pending.toString("UTF-8"));
-        stopSessionFrames(frames);
         session.finish();
         } finally {
-            stopSessionFrames(frames);
             exitFastMode(mode);
         }
     }
@@ -4809,11 +10941,14 @@ public class ServerService extends Service {
     private AccessibilityNodeInfo waitText(ReflexAccessibilityService a11y, String text, long timeoutMs)
             throws Exception {
         long deadline = System.currentTimeMillis() + timeoutMs;
+        long generation = stopGen.get();
         while (true) {
+            long seq = ReflexAccessibilityService.eventSeq.get();
             AccessibilityNodeInfo n = a11y.findByText(text);
+            if (generation != stopGen.get()) return null;
             if (n != null) return n;
             if (System.currentTimeMillis() >= deadline) return null;
-            Thread.sleep(100);
+            awaitUi(seq, Math.min(100L, deadline - System.currentTimeMillis()));
         }
     }
 
@@ -4832,14 +10967,9 @@ public class ServerService extends Service {
         switch (type) {
             case "wait_text": {
                 long w0 = System.currentTimeMillis();
-                fastWaitActive.incrementAndGet();
                 try {
                     return waitText(a11y, step.getString("text"), timeout) != null;
                 } finally {
-                    fastWaitActive.decrementAndGet();
-                    fastWaitCount.incrementAndGet();
-                    fastWaitLastMs = System.currentTimeMillis() - w0;
-                    fastWaitLastAt = System.currentTimeMillis();
                 }
             }
             case "wait_changed": {
@@ -4851,19 +10981,15 @@ public class ServerService extends Service {
                         : Long.parseUnsignedLong(since.trim(), 16);
                 long w0 = System.currentTimeMillis();
                 long deadline = w0 + timeout;
-                fastWaitActive.incrementAndGet();
                 try {
                     while (true) {
+                        long seq = ReflexAccessibilityService.eventSeq.get();
                         if (screenHash(a11y.screenJson(), false) != base)
                             return true;
                         if (System.currentTimeMillis() >= deadline) return false;
-                        Thread.sleep(100);
+                        awaitUi(seq, Math.min(100L, deadline - System.currentTimeMillis()));
                     }
                 } finally {
-                    fastWaitActive.decrementAndGet();
-                    fastWaitCount.incrementAndGet();
-                    fastWaitLastMs = System.currentTimeMillis() - w0;
-                    fastWaitLastAt = System.currentTimeMillis();
                 }
             }
             case "assert_text":
@@ -4933,14 +11059,1078 @@ public class ServerService extends Service {
                 req.put("confirm", true);
                 return instant(a11y, req).optBoolean("ok", false);
             }
+            case "tap_future": case "type_future": {
+                // Future control by name (OsmoDive byName): poll the
+                // tree every 60 ms, require the same bounds in two
+                // consecutive reads (never tap the old screen's
+                // same-named control), act the moment it appears.
+                if (!futureTap()) return false;
+                String name = step.getString("text");
+                long ft0 = System.currentTimeMillis();
+                long deadline = ft0 + Math.max(0, Math.min(60000, timeout));
+                AccessibilityNodeInfo n = null;
+                android.graphics.Rect prev = null;
+                int polls = 0;
+                while (true) {
+                    polls++;
+                    AccessibilityNodeInfo cand = a11y.findByText(name);
+                    if (cand != null) {
+                        android.graphics.Rect b = new android.graphics.Rect();
+                        cand.getBoundsInScreen(b);
+                        if (prev != null && prev.equals(b)) { n = cand; break; }
+                        prev = b;
+                    } else prev = null;
+                    if (System.currentTimeMillis() >= deadline) break;
+                    Thread.sleep(60);
+                }
+                JSONObject detail = new JSONObject();
+                detail.put("future_name", name);
+                detail.put("polls", polls);
+                detail.put("waited_ms", System.currentTimeMillis() - ft0);
+                if (n == null) {
+                    detail.put("error", "future tap: not found: " + name);
+                    step.put("_result", detail);
+                    return false;
+                }
+                humanGuard(step);
+                boolean verify = step.optBoolean("verify_change", false)
+                        && type.equals("tap_future");
+                java.util.Set<String> beforeLabels = null;
+                String beforePkg = a11y.foregroundPackage;
+                if (verify) {
+                    try { beforeLabels = stableLabels(a11y.screenJson()); }
+                    catch (Throwable ignored) {}
+                }
+                boolean ok = a11y.clickNode(n);
+                if (verify && ok && beforeLabels != null) {
+                    boolean changed = false;
+                    long vdl = System.currentTimeMillis() + Math.max(300,
+                            Math.min(6000, step.optLong("verify_ms", 2500)));
+                    while (System.currentTimeMillis() < vdl) {
+                        Thread.sleep(150);
+                        try {
+                            int d = stableLabelDelta(beforeLabels,
+                                    stableLabels(a11y.screenJson()));
+                            detail.put("label_delta", d);
+                            if (d > 0 || !beforePkg.equals(
+                                    a11y.foregroundPackage)) {
+                                changed = true; break;
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    detail.put("screen_changed", changed);
+                    if (!changed) {
+                        detail.put("miss", true);
+                        detail.put("error", "tap landed but screen did not"
+                                + " change (plain text?): " + name);
+                    }
+                    ok = changed;
+                }
+                if (ok && type.equals("type_future")) {
+                    Thread.sleep(120);
+                    AccessibilityNodeInfo f = a11y.findFocusedEditable();
+                    ok = f != null && a11y.setText(f, step.optString("value", ""));
+                }
+                lastTapAt = System.currentTimeMillis();
+                if (ok) {
+                    futureTapCount.incrementAndGet();
+                    futureTapLastAt = System.currentTimeMillis();
+                }
+                detail.put("future_tap_count", futureTapCount.get());
+                step.put("_result", detail);
+                return ok;
+            }
+            case "tap_target": {
+                JSONObject req = new JSONObject();
+                req.put("n", step.optInt("n", 0));
+                if (step.has("expect_name"))
+                    req.put("expect_name", step.optString("expect_name", ""));
+                if (step.optBoolean("fast", false)) req.put("fast", true);
+                JSONObject res = tapTarget(a11y, req);
+                step.put("_result", res);
+                return res.optBoolean("ok", false);
+            }
+            case "router": {
+                JSONObject req = new JSONObject();
+                req.put("command", step.optString("command", ""));
+                return router(a11y, req).optBoolean("ok", false);
+            }
             default:
                 return false;
         }
     }
 
+    // ---------- OsmoDive-inspired speed (v10.66) ----------
+    // Ideas from OsmoDive (MIT, credit in NOTICES.md), reimplemented
+    // for Android. No safety gate here: the user excluded it; the existing
+    // Safety Gate toggle still governs /instant and /lines as before.
+
+    /** Numbered targets: compact list the planner answers with one
+     *  short step ("click 12") instead of coordinates or long labels.
+     *  Cap 260, deduped by label+bounds, clickable/editable first. */
+    private JSONObject targetsJson(ReflexAccessibilityService a11y, JSONObject req)
+            throws Exception {
+        long t0 = System.currentTimeMillis();
+        applyScanBudget(req);
+        int cap = Math.max(1, Math.min(260, req.optInt("cap", 260)));
+        JSONObject snap = freshSnapshot(a11y, req.optLong("max_age_ms", 0));
+        JSONArray nodes = snap.optJSONArray("nodes");
+        JSONArray targets = new JSONArray();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        // Two passes: clickable/editable first, then labelled text.
+        for (int pass = 0; pass < 2 && targets.length() < cap; pass++) {
+            if (nodes == null) break;
+            for (int i = 0; i < nodes.length() && targets.length() < cap; i++) {
+                JSONObject n = nodes.optJSONObject(i);
+                if (n == null) continue;
+                String label = n.optString("text", "").trim();
+                if (label.isEmpty()) label = n.optString("contentDescription", "").trim();
+                boolean click = n.optBoolean("clickable", false);
+                String cls = n.optString("className", "");
+                boolean edit = cls.endsWith("EditText");
+                if (pass == 0 && !click && !edit) continue;
+                if (pass == 1 && (click || edit || label.isEmpty())) continue;
+                JSONArray b = n.optJSONArray("bounds");
+                if (b == null || b.length() < 4) continue;
+                int l = b.optInt(0), tp = b.optInt(1), r = b.optInt(2), bt = b.optInt(3);
+                if (r <= l || bt <= tp) continue;
+                String key = label + "|" + l + "," + tp + "," + r + "," + bt;
+                if (!seen.add(key)) continue;
+                JSONObject t = new JSONObject();
+                t.put("n", targets.length() + 1);
+                t.put("label", label.length() > 80 ? label.substring(0, 80) : label);
+                t.put("clickable", click);
+                t.put("editable", edit);
+                t.put("bounds", b);
+                t.put("cx", (l + r) / 2);
+                t.put("cy", (tp + bt) / 2);
+                targets.put(t);
+            }
+        }
+        // 10.80 OCR pseudo-targets: canvas/sparse screens get ML Kit
+        // OCR lines merged as tappable numbered targets in the SAME
+        // call, so Muse taps by name/number with no screenshot
+        // decision. Explicit ocr:true, or auto_ocr:true when the a11y
+        // tree is sparse (<12 labelled targets).
+        int ocrMerged = 0; long ocrMs = 0;
+        boolean wantOcr = prefBool(this, "ocr_targets", true)
+                && (req.optBoolean("ocr", false)
+                || (req.optBoolean("auto_ocr", false) && targets.length() < 12));
+        if (wantOcr && targets.length() < cap) {
+            try {
+                long o0 = System.currentTimeMillis();
+                JSONObject ocr = ocrJson(a11y);
+                ocrMs = System.currentTimeMillis() - o0;
+                java.util.HashSet<String> have = new java.util.HashSet<>();
+                for (int i = 0; i < targets.length(); i++)
+                    have.add(targets.optJSONObject(i)
+                            .optString("label", "").trim().toLowerCase());
+                JSONArray lines = ocr.optJSONArray("lines");
+                if (lines != null) for (int i = 0;
+                        i < lines.length() && targets.length() < cap; i++) {
+                    JSONObject ln = lines.optJSONObject(i);
+                    if (ln == null) continue;
+                    String label = ln.optString("text", "").trim();
+                    if (label.length() < 2) continue;
+                    if (have.contains(label.toLowerCase())) continue;
+                    JSONArray b = ln.optJSONArray("bounds");
+                    if (b == null || b.length() < 4) continue;
+                    int l = b.optInt(0), tp = b.optInt(1),
+                        r2 = b.optInt(2), bt = b.optInt(3);
+                    if (r2 <= l || bt <= tp) continue;
+                    have.add(label.toLowerCase());
+                    JSONObject t = new JSONObject();
+                    t.put("n", targets.length() + 1);
+                    t.put("label", label.length() > 80
+                            ? label.substring(0, 80) : label);
+                    t.put("clickable", false);
+                    t.put("editable", false);
+                    t.put("source", "ocr");
+                    t.put("pseudo", true);
+                    t.put("bounds", b);
+                    t.put("cx", (l + r2) / 2);
+                    t.put("cy", (tp + bt) / 2);
+                    targets.put(t);
+                    ocrMerged++;
+                }
+                ocrTargetsCount.incrementAndGet();
+            } catch (Throwable e) {
+                // OCR failure must never break plain targets.
+            }
+        }
+        lastTargets = targets;
+        lastTargetsAt = System.currentTimeMillis();
+        lastTargetsPackage = snap.optString("package", "");
+        targetsCount.incrementAndGet();
+        targetsLastAt = lastTargetsAt;
+        JSONObject o = new JSONObject();
+        o.put("ok", true);
+        o.put("package", lastTargetsPackage);
+        o.put("count", targets.length());
+        o.put("targets", targets);
+        o.put("hint", "answer with: click <n>");
+        o.put("ocr_merged", ocrMerged);
+        o.put("ocr_ms", ocrMs);
+        o.put("ocr_targets_count", ocrTargetsCount.get());
+        if (smallPrompt() && req.optBoolean("compact", false)) {
+            StringBuilder sb = new StringBuilder();
+            sb.append(lastTargetsPackage).append("\n");
+            for (int i = 0; i < targets.length(); i++) {
+                JSONObject t = targets.optJSONObject(i);
+                sb.append(t.optInt("n")).append("|")
+                  .append(t.optString("label", "").replace("|", "/"))
+                  .append("|").append(t.optInt("cx"))
+                  .append(",").append(t.optInt("cy"))
+                  .append("ocr".equals(t.optString("source", ""))
+                          ? "|ocr" : "").append("\n");
+            }
+            o.put("compact", sb.toString());
+            o.put("compact_bytes", sb.toString().getBytes(StandardCharsets.UTF_8).length);
+            if (!req.optBoolean("full", false)) o.remove("targets");
+        }
+        o.put("ms", System.currentTimeMillis() - t0);
+        return o;
+    }
+
+    /** Tap target n from the last /targets list. Rechecks the live
+     *  screen first: if the label moved, tap its fresh centre; if it
+     *  vanished, fail instead of tapping whatever replaced it. */
+    private JSONObject tapTarget(ReflexAccessibilityService a11y, JSONObject req)
+            throws Exception {
+        long t0 = System.currentTimeMillis();
+        int n = req.optInt("n", 0);
+        JSONObject o = new JSONObject();
+        o.put("n", n);
+        JSONArray targets = lastTargets;
+        if (targets == null || n < 1 || n > targets.length()) {
+            o.put("ok", false);
+            o.put("error", "no target " + n + " (call /targets first)");
+            return o;
+        }
+        JSONObject t = targets.optJSONObject(n - 1);
+        String label = t.optString("label", "");
+        o.put("label", label);
+        // In-loop rescue (OsmoDive Step.names): the plan quotes the
+        // label it clicks. Wrong number => name mismatch => stop this
+        // line, switch route: tap the named control wherever it now
+        // is; if it is gone, fail with the mismatch, never tap blind.
+        String expect = req.optString("expect_name", "").trim();
+        if (prefBool(this, "loop_rescue", true) && !expect.isEmpty() && !label.equalsIgnoreCase(expect)
+                && (label.isEmpty()
+                    || (!label.toLowerCase().contains(expect.toLowerCase())
+                        && !expect.toLowerCase().contains(label.toLowerCase())))) {
+            selfRescueCount.incrementAndGet();
+            selfRescueLastAt = System.currentTimeMillis();
+            selfRescueLast = "name mismatch: click " + n + " expected \""
+                    + expect + "\" but target is \"" + label + "\"";
+            o.put("rescued", true);
+            o.put("loop_rescue_count", selfRescueCount.get());
+            o.put("expected", expect);
+            AccessibilityNodeInfo alt = a11y.findByText(expect);
+            if (alt == null) {
+                o.put("ok", false);
+                o.put("error", selfRescueLast + " (named control not on screen)");
+                o.put("ms", System.currentTimeMillis() - t0);
+                return o;
+            }
+            humanGuard(req);
+            boolean okAlt = a11y.clickNode(alt);
+            lastTapAt = System.currentTimeMillis();
+            o.put("ok", okAlt);
+            o.put("via", "loop_rescue_by_name");
+            o.put("ms", System.currentTimeMillis() - t0);
+            return o;
+        }
+        int cx = t.optInt("cx"), cy = t.optInt("cy");
+        if ("ocr".equals(t.optString("source", ""))) {
+            humanGuard(req);
+            boolean okOcr = a11y.gesture(cx, cy, cx, cy, 60);
+            lastTapAt = System.currentTimeMillis();
+            o.put("ok", okOcr);
+            o.put("via", "ocr_pseudo_target");
+            o.put("cx", cx); o.put("cy", cy);
+            o.put("ms", System.currentTimeMillis() - t0);
+            return o;
+        }
+        // Covered/moved recheck against a fresh node read.
+        JSONObject snap = a11y.screenJson();
+        JSONArray nodes = snap.optJSONArray("nodes");
+        boolean found = false;
+        if (nodes != null) for (int i = 0; i < nodes.length(); i++) {
+            JSONObject nd = nodes.optJSONObject(i);
+            if (nd == null) continue;
+            String l2 = nd.optString("text", "").trim();
+            if (l2.isEmpty()) l2 = nd.optString("contentDescription", "").trim();
+            if (!label.isEmpty() && !l2.equals(label)
+                    && !l2.startsWith(label.substring(0,
+                        Math.min(40, label.length())))) continue;
+            JSONArray b = nd.optJSONArray("bounds");
+            if (b == null || b.length() < 4) continue;
+            int ncx = (b.optInt(0) + b.optInt(2)) / 2;
+            int ncy = (b.optInt(1) + b.optInt(3)) / 2;
+            if (label.isEmpty()
+                    && (Math.abs(ncx - cx) > 4 || Math.abs(ncy - cy) > 4)) continue;
+            cx = ncx; cy = ncy; found = true;
+            if (nd.optBoolean("clickable", false)) break;
+        }
+        if (!found) {
+            o.put("ok", false);
+            o.put("error", "target moved or vanished: " + label);
+            o.put("ms", System.currentTimeMillis() - t0);
+            return o;
+        }
+        humanGuard(req);
+        boolean ok = a11y.gesture(cx, cy, cx, cy, 60);
+        lastTapAt = System.currentTimeMillis();
+        o.put("ok", ok);
+        o.put("cx", cx); o.put("cy", cy);
+        o.put("ms", System.currentTimeMillis() - t0);
+        return o;
+    }
+
+
+
+    /** Medium Router (10.85): deterministic multi-step commands run
+     *  end-to-end on the tablet. Returns null when no medium rule
+     *  matches (caller falls through to simple/hard). Rules:
+     *  search <site> <q> tap first | open <app> search <q> [tap first]
+     *  open url <url> | panel <N> <url> | volume <n>% | alarm <h:mm> */
+    private JSONObject mediumRouter(ReflexAccessibilityService a11y,
+            String raw, String cmd, boolean dry) throws Exception {
+        java.util.regex.Matcher m;
+        String rule = null; JSONObject ex = new JSONObject();
+        JSONArray steps = new JSONArray(); int actions = 0;
+        long t0 = System.currentTimeMillis();
+        java.util.function.BiConsumer<String,Boolean> step = (name, ok) -> {
+            try { JSONObject st = new JSONObject();
+                st.put("step", name); st.put("ok", ok);
+                st.put("at_ms", System.currentTimeMillis() - t0);
+                steps.put(st); } catch (Exception ignored) {}
+        };
+
+        // volume <n>%  (set exact + read back)
+        m = java.util.regex.Pattern.compile(
+            "^(?:set )?volume (\\d{1,3}) ?%?$").matcher(cmd);
+        if (m.matches()) {
+            rule = "medium_volume_percent";
+            int pct = Math.min(100, Integer.parseInt(m.group(1)));
+            android.media.AudioManager am = (android.media.AudioManager)
+                    getSystemService(Context.AUDIO_SERVICE);
+            int stream = android.media.AudioManager.STREAM_MUSIC;
+            int max = am.getStreamMaxVolume(stream);
+            int want = Math.round(max * pct / 100f);
+            if (!dry) {
+                am.setStreamVolume(stream, want,
+                        android.media.AudioManager.FLAG_SHOW_UI);
+                if (Math.abs(am.getStreamVolume(stream) - want) > 1)
+                    Thread.sleep(250);
+                for (int i = 0; i < 30
+                        && Math.abs(am.getStreamVolume(stream) - want) > 1;
+                        i++) {
+                    am.adjustStreamVolume(stream,
+                            am.getStreamVolume(stream) < want
+                                ? android.media.AudioManager.ADJUST_RAISE
+                                : android.media.AudioManager.ADJUST_LOWER, 0);
+                    Thread.sleep(60);
+                }
+            }
+            actions += 2; step.accept("set_volume_" + pct + "pct", true);
+            int got = am.getStreamVolume(stream);
+            step.accept("read_back", dry || Math.abs(got - want) <= 1);
+            ex.put("volume", got); ex.put("volume_max", max);
+            ex.put("percent", Math.round(100f * got / Math.max(1, max)));
+            ex.put("ok", dry || Math.abs(got - want) <= 1);
+        }
+        // alarm <h>[:mm] [am|pm] [every day]
+        if (rule == null) {
+            m = java.util.regex.Pattern.compile(
+                "^(?:set )?alarm (\\d{1,2})(?::(\\d{2}))? ?(am|pm)?( every day| daily)?$")
+                .matcher(cmd);
+            if (m.matches()) {
+                rule = "medium_alarm";
+                int h = Integer.parseInt(m.group(1));
+                int min = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+                if ("pm".equals(m.group(3)) && h < 12) h += 12;
+                if ("am".equals(m.group(3)) && h == 12) h = 0;
+                boolean daily = m.group(4) != null;
+                if (!dry) {
+                    Intent it = new Intent(
+                        android.provider.AlarmClock.ACTION_SET_ALARM);
+                    it.putExtra(android.provider.AlarmClock.EXTRA_HOUR, h);
+                    it.putExtra(android.provider.AlarmClock.EXTRA_MINUTES, min);
+                    it.putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true);
+                    if (daily) {
+                        java.util.ArrayList<Integer> days =
+                                new java.util.ArrayList<>();
+                        for (int d = 1; d <= 7; d++) days.add(d);
+                        it.putExtra(android.provider.AlarmClock.EXTRA_DAYS, days);
+                    }
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ReflexAccessibilityService.markAgentAction(2000);
+                    startActivity(it);
+                }
+                actions += 2; step.accept("set_alarm_intent", true);
+                step.accept("skip_ui_requested", true);
+                ex.put("hour", h); ex.put("minute", min);
+                ex.put("daily", daily); ex.put("ok", true);
+            }
+        }
+        // panel <N> <url>
+        if (rule == null) {
+            m = java.util.regex.Pattern.compile(
+                "^(?:open )?panel ([1-6])(?: open| with)? ((?:https?://|www\\.)\\S+|[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.[a-z]{2,}(?:/\\S*)?)$")
+                .matcher(cmd);
+            if (m.matches()) {
+                rule = "medium_panel_url";
+                int idx = Integer.parseInt(m.group(1)) - 1;
+                String url = m.group(2);
+                if (!url.startsWith("http")) url = "https://" + url;
+                boolean ok = true;
+                if (!dry) {
+                    JSONObject open = new JSONObject(); open.put("url", url);
+                    if (idx == 0) ok = showPanel(open).optBoolean("ok", true);
+                    else if (idx == 1) showBrowserPanel(url, false, -1);
+                    else if (idx == 2) ok = showThirdPanel(open).optBoolean("ok", true);
+                    else ok = showExtraPanel(idx - 3, open).optBoolean("ok", true);
+                }
+                actions += 2; step.accept("open_panel_" + (idx + 1), ok);
+                step.accept("load_url", ok);
+                ex.put("panel", idx + 1); ex.put("url", url); ex.put("ok", ok);
+            }
+        }
+        // open url <url>
+        if (rule == null) {
+            m = java.util.regex.Pattern.compile(
+                "^open (?:url )?((?:https?://|www\\.)\\S+|[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.[a-z]{2,}(?:/\\S*)?)$")
+                .matcher(cmd);
+            if (m.matches()) {
+                rule = "medium_open_url";
+                String url = m.group(1);
+                if (!url.startsWith("http")) url = "https://" + url;
+                String before = a11y == null ? "" : a11y.foregroundPackage;
+                if (!dry) {
+                    Intent view = new Intent(Intent.ACTION_VIEW,
+                            android.net.Uri.parse(url));
+                    view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ReflexAccessibilityService.markAgentAction(2000);
+                    startActivity(view);
+                    // verify on-tablet: foreground settles to a browser/app
+                    for (int i = 0; i < 15; i++) {
+                        Thread.sleep(200);
+                        String fg = a11y == null ? "" : a11y.foregroundPackage;
+                        if (fg != null && !fg.isEmpty()
+                                && !fg.equals(getPackageName())) break;
+                    }
+                }
+                actions += 2; step.accept("open_url", true);
+                String fg = a11y == null ? "" : a11y.foregroundPackage;
+                step.accept("foreground_verified",
+                        dry || (fg != null && !fg.isEmpty()));
+                ex.put("url", url); ex.put("package", fg);
+                ex.put("ok", dry || (fg != null && !fg.isEmpty()
+                        && !fg.equals(getPackageName())));
+            }
+        }
+        // search <site> <q> [tap first] | open <app> [and] search <q> [tap first]
+        if (rule == null) {
+            String site = null, query = null; boolean tapFirst = false;
+            m = java.util.regex.Pattern.compile(
+                "^(?:open )?(youtube|google|amazon|flipkart|wikipedia|github|spotify|maps) search (.+?)(?: and)?( tap first(?: result| video)?)?$")
+                .matcher(cmd);
+            if (m.matches()) {
+                site = m.group(1); query = m.group(2).trim();
+                tapFirst = m.group(3) != null;
+            } else {
+                m = java.util.regex.Pattern.compile(
+                    "^search (youtube|google|amazon|flipkart|wikipedia|github|spotify|maps) (.+?)(?: and)?( tap first(?: result| video)?)?$")
+                    .matcher(cmd);
+                if (m.matches()) {
+                    site = m.group(1); query = m.group(2).trim();
+                    tapFirst = m.group(3) != null;
+                }
+            }
+            if (site != null && !query.isEmpty()) {
+                rule = tapFirst ? "medium_search_tap_first"
+                        : "medium_search";
+                String url = siteSearchUrl(site, query);
+                String beforeTexts = "";
+                final long searchGen = stopGen.get();
+                if (!dry) {
+                    Intent view = new Intent(Intent.ACTION_VIEW,
+                            android.net.Uri.parse(url));
+                    view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ReflexAccessibilityService.markAgentAction(2000);
+                    startActivity(view);
+                }
+                actions++; step.accept("open_" + site + "_search", true);
+                ex.put("site", site); ex.put("query", query);
+                ex.put("url", url);
+                boolean ok = true;
+                if (tapFirst && !dry) {
+                    // poll on-tablet for first real result, tap it,
+                    // verify screen changed — no cloud decision.
+                    JSONObject cand = null;
+                    long deadline = System.currentTimeMillis() + (fastPolicy() ? 4000 : 9000);
+                    long resultSeq = ReflexAccessibilityService.eventSeq.get();
+                    boolean firstRead = true;
+                    while (System.currentTimeMillis() < deadline
+                            && cand == null && stopGen.get() == searchGen) {
+                        if (firstRead) Thread.sleep(350);
+                        else awaitUi(resultSeq, Math.min(350L, deadline - System.currentTimeMillis()));
+                        firstRead = false;
+                        resultSeq = ReflexAccessibilityService.eventSeq.get();
+                        if (stopGen.get() != searchGen) break;
+                        if (a11y == null) break;
+                        JSONArray nodes = a11y.screenJson()
+                                .optJSONArray("nodes");
+                        if (nodes == null) continue;
+                        StringBuilder sb = new StringBuilder();
+                        JSONObject best = null; int bestTop = Integer.MAX_VALUE;
+                        JSONObject bestQ = null; int bestQTop = Integer.MAX_VALUE;
+                        for (int i = 0; i < nodes.length(); i++) {
+                            JSONObject nd = nodes.optJSONObject(i);
+                            if (nd == null) continue;
+                            String t = nd.optString("text", "").trim();
+                            if (t.isEmpty())
+                                t = nd.optString("contentDescription", "").trim();
+                            if (!t.isEmpty()) sb.append(t).append('|');
+                            JSONArray b = nd.optJSONArray("bounds");
+                            if (b == null || b.length() < 4) continue;
+                            int top = b.optInt(1), hgt = b.optInt(3) - top;
+                            int wid = b.optInt(2) - b.optInt(0);
+                            String low = t.toLowerCase();
+                            if (!nd.optBoolean("clickable", false)) continue;
+                            if (t.length() < 12 || hgt < 60 || wid < 300) continue;
+                            if (top < 250) continue;
+                            if (low.equals("search") || low.startsWith("search ")
+                                    || low.contains("sign in")
+                                    || low.contains("all filters")
+                                    || low.equals("home") || low.equals("shorts")
+                                    || low.equals("subscriptions")
+                                    || low.startsWith("skip")
+                                    || low.startsWith("see results")
+                                    || low.startsWith("about this result")
+                                    || low.contains("people also ask")
+                                    || low.contains("accessibility help")) continue;
+                            if (top < bestTop) { bestTop = top; best = nd; }
+                            String qw0 = query.toLowerCase().split(" ")[0];
+                            if (low.contains(qw0) && top < bestQTop) {
+                                bestQTop = top; bestQ = nd; }
+                        }
+                        beforeTexts = sb.toString();
+                        // require query word visible = results loaded
+                        String qw = query.toLowerCase().split(" ")[0];
+                        if (bestQ != null) cand = bestQ;
+                        else if (best != null && beforeTexts.toLowerCase()
+                                .contains(qw)) cand = best;
+                    }
+                    actions++; step.accept("wait_results", cand != null);
+                    if (cand == null) {
+                        ok = false;
+                        ex.put("recovery", "Inspect current targets. Do not repeat the search.");
+                    }
+                    else {
+                        JSONArray b = cand.optJSONArray("bounds");
+                        int cx = (b.optInt(0) + b.optInt(2)) / 2;
+                        int cy = (b.optInt(1) + b.optInt(3)) / 2;
+                        String label = cand.optString("text", "").trim();
+                        if (label.isEmpty()) label =
+                            cand.optString("contentDescription", "").trim();
+                        ex.put("tapped", label.length() > 120
+                                ? label.substring(0, 120) : label);
+                        ReflexAccessibilityService.markAgentAction(1500);
+                        boolean tapped = stopGen.get() == searchGen && a11y.gesture(cx, cy, cx, cy, 60);
+                        actions++; step.accept("tap_first_result", tapped);
+                        long startCheck = android.os.SystemClock.elapsedRealtime();
+                        long until = startCheck + 1600;
+                        boolean changed = false;
+                        String previous = "";
+                        long seenAt = 0;
+                        while (tapped && stopGen.get() == searchGen) {
+                            long version = ReflexAccessibilityService.eventSeq.get();
+                            long left = until - android.os.SystemClock.elapsedRealtime();
+                            if (left <= 0) break;
+                            awaitUi(version, Math.min(150L, left));
+                            if (stopGen.get() != searchGen) break;
+                            String current = visibleLabels(a11y.screenJson().optJSONArray("nodes"));
+                            long now = android.os.SystemClock.elapsedRealtime();
+                            if (!current.equals(previous)) {
+                                previous = current;
+                                seenAt = now;
+                            } else if (!current.isEmpty() && !current.equals(beforeTexts)
+                                    && now - seenAt >= 100) {
+                                changed = true;
+                                break;
+                            }
+                        }
+                        ex.put("verify_ms", android.os.SystemClock.elapsedRealtime() - startCheck);
+                        actions++; step.accept("verify_screen_changed", changed);
+                        ok = tapped && changed;
+                    }
+                } else if (tapFirst) { actions += 3; }
+                ex.put("ok", ok);
+            }
+        }
+        if (rule == null) return null;
+        ex.put("steps", steps); ex.put("actions", actions);
+        ex.put("rule", rule);
+        ex.put("ms", System.currentTimeMillis() - t0);
+        tabletMediumLastRule = rule;
+        return ex;
+    }
+
+    /** Tablet Router (v10.67): on-device simple-vs-hard decision, no AI
+     *  round-trip to decide. Simple = one known verb, executed here at
+     *  once via the instant router. Hard = question / research / build /
+     *  multi-step / unknown: nothing is executed, needs_muse=true so
+     *  Muse plans it. Bengali + English command forms both recognised.
+     *  No security gate added here. */
+    private JSONObject slowPathError() {
+        fastBlocks.incrementAndGet();
+        return err("Fast policy: use /targets or screen_text. For a visual task use /screenshot?visual=1 or MCP visual=true. No action executed.");
+    }
+
+    private JSONObject fastDispatch(ReflexAccessibilityService a11y, JSONObject req,
+                                    boolean primary) throws Exception {
+        if (!tabletRouterEnabled()) return err("tablet router is OFF");
+        long start = android.os.SystemClock.elapsedRealtime();
+        boolean preview = dryRunDefault() || req.optBoolean("dry_run", false)
+                || req.optBoolean("classify_only", false) || !req.optBoolean("execute", true);
+        if (preview) req.put("dry_run", true);
+        if (primary && req.optString("command", req.optString("text", req.optString("cmd", ""))).trim().isEmpty())
+            return err("Expected one Android command");
+        if (primary && req.has("steps")) return err("Send checked steps via /plan2, not /fast");
+        if (primary && !req.has("include_context"))
+            req.put("include_context", !preview && !privacyMode());
+        if (!numberedTargets() || preview) req.put("include_context", false);
+        JSONObject result = tabletRouter(a11y, req);
+        long elapsed = android.os.SystemClock.elapsedRealtime() - start;
+        lastRouteMs = elapsed;
+        result.put("dispatch_ms", elapsed);
+        result.put("preview", preview);
+        result.put("policy_active", fastPolicy());
+        return applyPrivacy(result);
+    }
+
+    private JSONObject tabletRouter(ReflexAccessibilityService a11y,
+            JSONObject req) throws Exception {
+        long t0 = System.currentTimeMillis();
+        String raw = req.optString("command",
+                req.optString("text", req.optString("cmd", ""))).trim();
+        String cmd = raw.toLowerCase().replaceAll("\\s+", " ")
+                .replaceAll("[।.!?]+$", "").trim();
+        String decision = "hard", reason = "unknown_needs_planning";
+        String canonical = "", rule = "";
+        double confidence = 0.60;
+        int repeat = 1;
+
+        String[] multi = {" and then ", " then ", " তারপর ", " এরপর ",
+            "simultaneously", "একসাথে", "দুটো কাজ", "দুটি কাজ", ";"};
+        String[] hardWords = {"why", "how", "when", "what", "who", "which",
+            "compare", "explain", "research", "summarize", "summarise",
+            "translate", "analyse", "analyze", "plan ", "build", "create",
+            "make a", "write", "find a", "find the", "tell me",
+            "কেন", "কবে", "কোনটা", "কত তারিখ", "কি রিলিজ", "বলো",
+            "লেখো", "বানাও", "তৈরি করো", "খুঁজে দেখো", "দেখো তো",
+            "বুঝিয়ে", "তুলনা"};
+        boolean isMulti = false, isHardWord = false;
+        for (String w : multi) if (cmd.contains(w)) isMulti = true;
+        for (String w : hardWords)
+            if (cmd.equals(w.trim()) || cmd.startsWith(w)
+                    || cmd.contains(" " + w)) isHardWord = true;
+
+        // Medium rules first: they contain "and"/multi words by design.
+        if (mediumRouterEnabled() && !cmd.isEmpty() && !isMulti) {
+            boolean dryM = req.optBoolean("dry_run", false)
+                    || req.optBoolean("classify_only", false);
+            JSONObject mex = mediumRouter(a11y, raw, cmd, dryM);
+            if (mex != null) {
+                long dms = System.currentTimeMillis() - t0;
+                JSONObject o = new JSONObject();
+                o.put("ok", mex.optBoolean("ok", false));
+                o.put("command", raw);
+                o.put("decision", "medium");
+                o.put("simple", false); o.put("medium", true);
+                o.put("needs_muse", false);
+                o.put("reason", "known_medium_rule");
+                o.put("rule", mex.optString("rule", ""));
+                o.put("confidence", 0.95);
+                o.put("canonical_command", raw);
+                o.put("decision_ms", dms);
+                o.put("decided_on", "tablet");
+                o.put("dry_run", dryM);
+                o.put("executed", !dryM);
+                o.put("execution", mex);
+                o.put("actions", mex.optInt("actions", 0));
+                long wall = System.currentTimeMillis() - t0;
+                o.put("ms", wall);
+                o.put("actions_per_min", wall > 0
+                        ? Math.round(60000.0 * mex.optInt("actions", 0) / wall)
+                        : 0);
+                if (!dryM) {
+                    tabletMediumCount.incrementAndGet();
+                    tabletMediumActions.addAndGet(mex.optInt("actions", 0));
+                }
+                tabletRouterLastAt = System.currentTimeMillis();
+                tabletRouterLastDecision = "medium";
+                tabletRouterLastReason = "known_medium_rule";
+                tabletRouterLastCommand = raw.length() > 80
+                        ? raw.substring(0, 80) : raw;
+                tabletRouterLastDecisionMs = dms;
+                return o;
+            }
+        }
+        if (cmd.isEmpty()) {
+            reason = "empty_command";
+        } else if (isMulti) {
+            reason = "multi_step"; confidence = 0.92;
+        } else if (isHardWord) {
+            reason = "question_or_creative"; confidence = 0.90;
+        } else if (cmd.matches("(click|tap) \\d+")) {
+            decision = "simple"; canonical = cmd; rule = "numbered_target";
+            confidence = 0.98;
+        } else if (cmd.matches("scroll (down|up|left|right)( fast)?")
+                || cmd.contains("scroll করো") || cmd.contains("স্ক্রল করো")
+                || cmd.equals("scroll") || cmd.equals("স্ক্রল")) {
+            boolean up = cmd.contains("up") || cmd.contains("উপরে")
+                    || cmd.contains("উপরে");
+            decision = "simple"; rule = "scroll"; confidence = 0.97;
+            canonical = up ? "scroll up" : "scroll down";
+            if (cmd.contains("fast") || cmd.contains("জোরে")) repeat = 3;
+        } else if (cmd.equals("back") || cmd.equals("go back")
+                || cmd.equals("ব্যাক") || cmd.contains("পিছনে যাও")) {
+            decision = "simple"; canonical = "back"; rule = "key";
+            confidence = 0.98;
+        } else if (cmd.equals("home") || cmd.equals("go home")
+                || cmd.contains("হোমে যাও") || cmd.equals("হোম")) {
+            decision = "simple"; canonical = "home"; rule = "key";
+            confidence = 0.98;
+        } else if (cmd.equals("recents") || cmd.equals("notifications")
+                || cmd.equals("quick settings")) {
+            decision = "simple"; canonical = cmd; rule = "key";
+            confidence = 0.98;
+        } else if (cmd.equals("stop") || cmd.equals("থামো")
+                || cmd.equals("stop all")) {
+            decision = "simple"; canonical = "stop"; rule = "stop";
+            confidence = 0.98;
+        } else if (cmd.matches("volume (up|down)") || cmd.equals("mute")
+                || cmd.equals("unmute")
+                || ((cmd.contains("volume") || cmd.contains("ভলিউম"))
+                    && (cmd.contains("বাড়াও") || cmd.contains("কমাও")
+                        || cmd.contains("up") || cmd.contains("down")))) {
+            boolean up = cmd.contains("up") || cmd.contains("বাড়াও");
+            decision = "simple"; rule = "volume"; confidence = 0.97;
+            canonical = cmd.equals("mute") ? "mute"
+                    : cmd.equals("unmute") ? "unmute"
+                    : up ? "volume up" : "volume down";
+        } else if ((cmd.contains("panel") || cmd.contains("প্যানেল"))
+                && (cmd.contains("close") || cmd.contains("বন্ধ")
+                    || cmd.contains("কেটে") || cmd.contains("কাটো"))) {
+            decision = "simple"; canonical = "close_panels";
+            rule = "close_panels"; confidence = 0.95;
+        } else if (cmd.startsWith("search ")
+                && siteSearchUrl(cmd.split(" ")[1], "x") != null
+                && cmd.split(" ").length >= 3) {
+            decision = "simple"; canonical = raw; rule = "site_search";
+            confidence = 0.96;
+        } else if (cmd.startsWith("wait tap ") || cmd.startsWith("tap when ")
+                || cmd.startsWith("tap_future ") || cmd.startsWith("tap_future:")
+                || cmd.startsWith("future tap ")
+                || cmd.startsWith("future_tap ")) {
+            decision = "simple"; canonical = raw; rule = "future_tap";
+            confidence = 0.95;
+        } else if (cmd.startsWith("open ")
+                && cmd.substring(5).trim().split(" ").length <= 4) {
+            decision = "simple"; canonical = raw; rule = "open_app";
+            confidence = 0.95;
+        } else if ((cmd.endsWith(" খোলো") || cmd.endsWith(" খুলো")
+                || cmd.endsWith(" ওপেন করো") || cmd.endsWith(" open করো"))
+                && cmd.split(" ").length <= 5) {
+            String app = raw.replaceAll(
+                    "(?i)\\s*(খোলো|খুলো|ওপেন করো|open করো)$", "").trim();
+            if (!app.isEmpty()) {
+                decision = "simple"; canonical = "open " + app;
+                rule = "open_app_bn"; confidence = 0.93;
+            }
+        } else if (cmd.startsWith("tap ") && cmd.split(" ").length <= 7) {
+            decision = "simple"; canonical = raw; rule = "tap_text";
+            confidence = 0.92;
+        } else if (cmd.startsWith("type ")) {
+            decision = "simple"; canonical = raw; rule = "type_text";
+            confidence = 0.95;
+        } else if (cmd.split(" ").length > 12) {
+            reason = "long_command"; confidence = 0.85;
+        }
+        if (decision.equals("simple")) reason = "known_simple_verb";
+
+        long decisionMs = System.currentTimeMillis() - t0;
+        boolean dry = req.optBoolean("dry_run", false)
+                || req.optBoolean("classify_only", false);
+        boolean execute = req.optBoolean("execute", true) && !dry;
+        JSONObject o = new JSONObject();
+        o.put("ok", true);
+        o.put("command", raw);
+        o.put("decision", decision);
+        o.put("simple", decision.equals("simple"));
+        o.put("needs_muse", decision.equals("hard"));
+        o.put("reason", reason);
+        o.put("rule", rule);
+        o.put("confidence", confidence);
+        o.put("canonical_command", canonical);
+        o.put("decision_ms", decisionMs);
+        o.put("decided_on", "tablet");
+        o.put("dry_run", dry);
+        boolean executed = false;
+        if (decision.equals("simple") && execute) {
+            if (canonical.equals("close_panels")) {
+                o.put("execution", closePanel()); executed = true;
+            } else if (canonical.equals("stop")) {
+                long gen = stopAll(); CursorOverlay.hide();
+                JSONObject ex = new JSONObject();
+                ex.put("ok", true); ex.put("stopped", true);
+                ex.put("generation", gen);
+                o.put("execution", ex); executed = true;
+            } else {
+                JSONObject last = null;
+                long dispatchGen = stopGen.get();
+                for (int i = 0; i < repeat; i++) {
+                    if (stopGen.get() != dispatchGen) { last = err("stopped"); break; }
+                    JSONObject rr = new JSONObject();
+                    rr.put("command", canonical);
+                    last = router(a11y, rr);
+                    if (!last.optBoolean("ok", false)) break;
+                }
+                o.put("execution", last);
+                o.put("repeat", repeat);
+                executed = last != null && last.optBoolean("ok", false);
+                o.put("ok", executed);
+            }
+        }
+        o.put("executed", executed);
+        if (decision.equals("hard")) {
+            o.put("package", a11y == null ? "" : a11y.foregroundPackage);
+            if (req.optBoolean("include_context", false) && a11y != null) {
+                try {
+                    JSONObject ctx = new JSONObject();
+                    ctx.put("compact", true);
+                    ctx.put("max_age_ms", 120);
+                    o.put("context", targetsJson(a11y, ctx));
+                } catch (Throwable ignored) {}
+            }
+        }
+        if (decision.equals("simple")) tabletSimpleCount.incrementAndGet();
+        else tabletHardCount.incrementAndGet();
+        tabletRouterLastAt = System.currentTimeMillis();
+        tabletRouterLastDecision = decision;
+        tabletRouterLastReason = reason;
+        tabletRouterLastCommand = raw.length() > 80
+                ? raw.substring(0, 80) : raw;
+        tabletRouterLastDecisionMs = decisionMs;
+        o.put("ms", System.currentTimeMillis() - t0);
+        return o;
+    }
+
+    /** Instant router: simple commands executed on-device with zero
+     *  planner/AI round-trip. Unrecognised commands return
+     *  routed:false so the planner handles them normally. */
+    private JSONObject router(ReflexAccessibilityService a11y, JSONObject req)
+            throws Exception {
+        long t0 = System.currentTimeMillis();
+        String raw = req.optString("command", req.optString("cmd", "")).trim();
+        String cmd = raw.toLowerCase().replaceAll("\\s+", " ");
+        JSONObject o = new JSONObject();
+        o.put("command", raw);
+        // click 12 / tap 12 -> numbered target
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^(?:click|tap)\\s+(\\d+)$").matcher(cmd);
+        if (m.matches()) {
+            if (a11y == null) { o.put("ok", false); o.put("error", "accessibility not enabled"); return o; }
+            JSONObject tr = new JSONObject();
+            tr.put("n", Integer.parseInt(m.group(1)));
+            JSONObject r = tapTarget(a11y, tr);
+            r.put("routed", true); r.put("via", "numbered_target");
+            routerCount.incrementAndGet(); routerLastAt = System.currentTimeMillis();
+            return r;
+        }
+        // Direct site search table: search youtube <q> opens the
+        // site's own results page at once, no typing into a box.
+        if (siteSearch() && cmd.startsWith("search ")) {
+            String rest = raw.substring(7).trim();
+            int sp = rest.indexOf(' ');
+            if (sp > 0) {
+                String site = rest.substring(0, sp).toLowerCase();
+                String query = rest.substring(sp + 1).trim();
+                String url = siteSearchUrl(site, query);
+                if (url != null && !query.isEmpty()) {
+                    boolean dry = req.optBoolean("dry_run", false);
+                    if (!dry) {
+                        Intent view = new Intent(Intent.ACTION_VIEW,
+                                android.net.Uri.parse(url));
+                        view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        ReflexAccessibilityService.markAgentAction(2000);
+                        startActivity(view);
+                    }
+                    o.put("ok", true); o.put("routed", true);
+                    o.put("via", "site_search"); o.put("site", site);
+                    o.put("query", query); o.put("url", url);
+                    o.put("dry_run", dry);
+                    o.put("ms", System.currentTimeMillis() - t0);
+                    siteSearchCount.incrementAndGet();
+                    siteSearchLastAt = System.currentTimeMillis();
+                    routerCount.incrementAndGet();
+                    routerLastAt = System.currentTimeMillis();
+                    return o;
+                }
+            }
+        }
+        // Future control by name: wait tap <text> / tap when <text>
+        String futureText = null;
+        if (cmd.startsWith("wait tap ")) futureText = raw.substring(9).trim();
+        else if (cmd.startsWith("tap when ")) futureText = raw.substring(9).trim();
+        else if (cmd.startsWith("tap_future "))
+            futureText = raw.substring(11).trim();
+        else if (cmd.startsWith("tap_future:"))
+            futureText = raw.substring(11).trim();
+        else if (cmd.startsWith("future tap "))
+            futureText = raw.substring(11).trim();
+        else if (cmd.startsWith("future_tap "))
+            futureText = raw.substring(11).trim();
+        if (futureText != null && !futureText.isEmpty()) {
+            if (!futureTap()) {
+                o.put("ok", false); o.put("routed", false);
+                o.put("error", "future tap is OFF (Fast Mode)");
+                return o;
+            }
+            if (a11y == null) { o.put("ok", false); o.put("error", "accessibility not enabled"); return o; }
+            JSONObject step = new JSONObject();
+            step.put("type", "tap_future"); step.put("text", futureText);
+            step.put("timeout_ms", req.optLong("timeout_ms", 10000));
+            boolean ok = req.optBoolean("dry_run", false)
+                    || runStep(a11y, step);
+            o.put("ok", ok); o.put("routed", true); o.put("via", "future_tap");
+            o.put("text", futureText);
+            o.put("ms", System.currentTimeMillis() - t0);
+            routerCount.incrementAndGet(); routerLastAt = System.currentTimeMillis();
+            return o;
+        }
+        // search <words> -> tap a Search field/box if one is on screen
+        if (cmd.startsWith("search ") && a11y != null) {
+            AccessibilityNodeInfo n = a11y.findByText("Search");
+            if (n != null) {
+                boolean ok = a11y.clickNode(n);
+                o.put("ok", ok); o.put("routed", true); o.put("via", "search_field");
+                o.put("query", raw.substring(7).trim());
+                o.put("ms", System.currentTimeMillis() - t0);
+                routerCount.incrementAndGet(); routerLastAt = System.currentTimeMillis();
+                return o;
+            }
+        }
+        try {
+            JSONObject d = parseInstant(raw);
+            JSONObject ir = new JSONObject();
+            ir.put("command", raw);
+            ir.put("confirm", true); // router verbs are the simple set only
+            if (req.optBoolean("dry_run", false)) ir.put("dry_run", true);
+            JSONObject r = instant(a11y, ir);
+            r.put("routed", true);
+            r.put("via", "instant_router");
+            routerCount.incrementAndGet(); routerLastAt = System.currentTimeMillis();
+            return r;
+        } catch (Exception e) {
+            o.put("ok", false);
+            o.put("routed", false);
+            o.put("error", "not a simple command: " + raw);
+            o.put("ms", System.currentTimeMillis() - t0);
+            return o;
+        }
+    }
+
+    /** Early scan: snapshot taken as soon as a command starts forming.
+     *  POST starts/refreshes it; GET reuses it while fresh. */
+    private JSONObject earlyScanJson(ReflexAccessibilityService a11y, JSONObject req)
+            throws Exception {
+        long t0 = System.currentTimeMillis();
+        applyScanBudget(req);
+        long maxAge = Math.max(0, Math.min(10000, req.optLong("max_age_ms", 1500)));
+        boolean refresh = req.optBoolean("refresh", false);
+        JSONObject snap;
+        boolean reused = false;
+        long age = earlySnapshotAt == 0 ? -1
+                : System.currentTimeMillis() - earlySnapshotAt;
+        if (!refresh && earlySeq == ReflexAccessibilityService.eventSeq.get() && earlySnapshot != null && age >= 0 && age <= maxAge) {
+            snap = earlySnapshot; reused = true;
+        } else {
+            long version = ReflexAccessibilityService.eventSeq.get();
+            snap = a11y.screenJson();
+            earlySnapshot = snap;
+            earlySeq = version;
+            earlySnapshotAt = System.currentTimeMillis();
+            age = 0;
+        }
+        earlyScanCount.incrementAndGet();
+        earlyScanLastAt = System.currentTimeMillis();
+        JSONObject o = new JSONObject(snap.toString());
+        o.put("ok", true);
+        o.put("early_scan", true);
+        o.put("reused", reused);
+        o.put("snapshot_age_ms", age);
+        o.put("ms", System.currentTimeMillis() - t0);
+        return o;
+    }
+
+    /** Snapshot for /targets: reuse the early scan while fresh. */
+    private JSONObject freshSnapshot(ReflexAccessibilityService a11y, long maxAgeMs)
+            throws Exception {
+        long age = earlySnapshotAt == 0 ? -1
+                : System.currentTimeMillis() - earlySnapshotAt;
+        long version = ReflexAccessibilityService.eventSeq.get();
+        if (earlyScan() && maxAgeMs > 0 && earlySeq == version && earlySnapshot != null && age >= 0
+                && age <= Math.max(0, maxAgeMs)) return earlySnapshot;
+        JSONObject snap = a11y.screenJson();
+        if (earlyScan()) {
+            earlySnapshot = snap;
+            earlySeq = version;
+            earlySnapshotAt = System.currentTimeMillis();
+        }
+        return snap;
+    }
+
+    /** Scan budget prefs -> accessibility scan cap/deadline. */
+    private void applyScanBudget(JSONObject req) {
+        if (!scanBudget()) {
+            ReflexAccessibilityService.scanCapNodes = 2000;
+            ReflexAccessibilityService.scanDeadlineMs = 2000;
+            return;
+        }
+        ReflexAccessibilityService.scanCapNodes =
+                Math.max(50, Math.min(2000, req.optInt("scan_cap",
+                        prefInt("scan_cap_nodes", 600))));
+        ReflexAccessibilityService.scanDeadlineMs =
+                Math.max(50, Math.min(2000, req.optLong("scan_deadline_ms",
+                        prefInt("scan_deadline_ms", 300))));
+    }
+
+    /** Direct site-search table (search <site> <query>). */
+    private String siteSearchUrl(String site, String query) {
+        String q;
+        try { q = java.net.URLEncoder.encode(query, "UTF-8"); }
+        catch (Exception e) { q = query; }
+        switch (site) {
+            case "youtube": return "https://www.youtube.com/results?search_query=" + q;
+            case "google": return "https://www.google.com/search?q=" + q;
+            case "amazon": return "https://www.amazon.in/s?k=" + q;
+            case "flipkart": return "https://www.flipkart.com/search?q=" + q;
+            case "wikipedia": return "https://en.wikipedia.org/w/index.php?search=" + q;
+            case "github": return "https://github.com/search?q=" + q;
+            case "spotify": return "https://open.spotify.com/search/" + q;
+            case "maps": return "https://www.google.com/maps/search/" + q;
+            default: return null;
+        }
+    }
+
     // ---------- v7 ARC features ----------
     /** Per-device token generated on first launch, stored in prefs, shown
-     *  in MainActivity for sharing. Baked Token.VALUE (the user build only)
+     *  in MainActivity for sharing. Baked Token.VALUE (user build only)
      *  is also accepted for backward compatibility. */
     static String deviceToken(Context ctx) {
         android.content.SharedPreferences prefs =
@@ -5173,6 +12363,441 @@ public class ServerService extends Service {
         return o;
     }
 
+
+    // ---------- hidden display / settle / pre-warm / cleanup ----------
+    // Reflex's own implementation on public Android APIs: virtual
+    // display + ImageReader frame signal + accessibility windows per
+    // display + display-targeted gestures, elevated shell as fallback
+    // for launch/input. No third-party agent code.
+    private final android.os.Handler hiddenHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean hiddenHousekeepingOn = false;
+
+    private synchronized void startHiddenHousekeeping() {
+        if (hiddenHousekeepingOn) return;
+        hiddenHousekeepingOn = true;
+        hiddenHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                try { hiddenHousekeepingTick(); } catch (Throwable ignored) {}
+                hiddenHandler.postDelayed(this, 30000);
+            }
+        }, 1500);
+    }
+
+    private void hiddenHousekeepingTick() {
+        if (!hiddenDisplayEnabled()) {
+            if (HiddenDisplay.count() > 0) HiddenDisplay.releaseAll();
+            return;
+        }
+        if (hiddenCleanup())
+            HiddenDisplay.cleanupExpired(hiddenPrewarm());
+        if (!hiddenPrewarm()) {
+            HiddenDisplay.Session warm = HiddenDisplay.get(0);
+            if (warm != null && !warm.busy) HiddenDisplay.release(0);
+        }
+        if (hiddenPrewarm() && HiddenDisplay.get(0) == null) {
+            new Thread(() -> {
+                try { ensureHiddenHelper(); HiddenDisplay.ensure(this, 0); }
+                catch (Throwable ignored) {}
+            }, "reflex-hidden-prewarm").start();
+        }
+    }
+
+    /** Called from MainActivity toggles for immediate effect. */
+    static void hiddenPrefChanged(Context ctx) {
+        ServerService svc = instance;
+        if (svc != null) svc.hiddenHousekeepingTick();
+    }
+
+    private JSONObject shellElevated(String command, long timeoutMs)
+            throws Exception {
+        JSONObject req = new JSONObject();
+        req.put("command", command);
+        req.put("elevated", true);
+        req.put("timeout_ms", timeoutMs);
+        return runShell(req);
+    }
+
+    private static String shQuote(String v) {
+        return "'" + v.replace("'", "'\\''") + "'";
+    }
+
+
+    /** Start HiddenHelper as shell uid via Shizuku if not answering.
+     *  Token lives in private prefs + a shell-owned 600 file the
+     *  helper reads; socket is localhost-only. */
+    private synchronized void ensureHiddenHelper() throws Exception {
+        String tok = prefStr("hidden_token", "");
+        if (tok.isEmpty()) {
+            byte[] b = new byte[24];
+            new java.security.SecureRandom().nextBytes(b);
+            tok = android.util.Base64.encodeToString(b,
+                    android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP);
+            setPrefStr(this, "hidden_token", tok);
+        }
+        HiddenDisplay.helperToken = tok;
+        try {
+            JSONObject ping = HiddenDisplay.ping();
+            if (ping.optBoolean("ok", false)
+                    && HiddenHelper.HELPER_VERSION.equals(
+                            ping.optString("helper_version"))) return;
+            // Stale helper from an older build: ask it to quit.
+            JSONObject q = new JSONObject(); q.put("action", "quit");
+            try { HiddenDisplay.helperCall(q); } catch (Throwable ignored) {}
+            Thread.sleep(400);
+        } catch (Throwable ignored) {}
+        String cmd = "printf %s " + shQuote(tok)
+                + " > /data/local/tmp/.reflex-hidden-token"
+                + " && chmod 600 /data/local/tmp/.reflex-hidden-token"
+                + " && APK=$(pm path com.muse.reflex | head -1 | cut -d: -f2)"
+                + " && setsid nohup env CLASSPATH=$APK app_process /system/bin"
+                + " --nice-name=reflex-hidden com.muse.reflex.HiddenHelper "
+                + HiddenDisplay.HELPER_PORT
+                + " /data/local/tmp/.reflex-hidden-token"
+                + " > /data/local/tmp/reflex-hidden.log 2>&1 < /dev/null &"
+                + " echo launched";
+        JSONObject r = shellElevated(cmd, 20000);
+        if (!r.optBoolean("ok", false))
+            throw new Exception("hidden helper launch failed: "
+                    + r.optString("stderr", r.optString("error", "")));
+        long deadline = System.currentTimeMillis() + 8000;
+        Throwable last = null;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                JSONObject ping = HiddenDisplay.ping();
+                if (ping.optBoolean("ok", false)) return;
+            } catch (Throwable t) { last = t; }
+            Thread.sleep(250);
+        }
+        throw new Exception("hidden helper did not answer: " + last
+                + " (log: /data/local/tmp/reflex-hidden.log)");
+    }
+
+    private JSONObject hiddenControl(ReflexAccessibilityService a11y,
+                                     JSONObject req) throws Exception {
+        String action = req.optString("action", "status");
+        int slot = req.optInt("slot", 0);
+        hiddenLastActionAt = System.currentTimeMillis();
+        hiddenLastAction = action + " slot " + slot;
+        JSONObject o = new JSONObject();
+        o.put("ok", true);
+        o.put("action", action);
+        switch (action) {
+            case "status": {
+                o.put("hidden", HiddenDisplay.statusJson());
+                o.put("prewarm", hiddenPrewarm());
+                o.put("cleanup", hiddenCleanup());
+                return o;
+            }
+            case "open": {
+                long t0 = System.currentTimeMillis();
+                boolean wasWarm = HiddenDisplay.get(slot) != null;
+                ensureHiddenHelper();
+                HiddenDisplay.Session hs = HiddenDisplay.ensure(this, slot);
+                hs.busy = true;
+                hs.label = req.optString("label", "");
+                long leaseS = req.optLong("lease_s", 600);
+                hs.leaseUntil = System.currentTimeMillis()
+                        + Math.max(30, Math.min(86400, leaseS)) * 1000L;
+                o.put("slot", slot); o.put("display_id", hs.displayId);
+                o.put("width", hs.width); o.put("height", hs.height);
+                o.put("was_warm", wasWarm);
+                o.put("open_ms", System.currentTimeMillis() - t0);
+                return o;
+            }
+            case "close": {
+                o.put("released", HiddenDisplay.release(slot));
+                return o;
+            }
+            case "cleanup": {
+                // Task-end cleanup: slot returns to warm pool (0) or is
+                // released; explicit release=true always releases.
+                HiddenDisplay.Session hs = HiddenDisplay.get(slot);
+                if (hs == null) { o.put("cleaned", false); return o; }
+                hs.busy = false; hs.label = ""; hs.pkg = "";
+                hs.leaseUntil = 0;
+                if (req.optBoolean("release", false) || slot != 0
+                        || !hiddenPrewarm()) {
+                    o.put("released", HiddenDisplay.release(slot));
+                } else {
+                    o.put("released", false);
+                    o.put("returned_to_warm_pool", true);
+                }
+                o.put("cleaned", true);
+                return o;
+            }
+            case "launch": {
+                ensureHiddenHelper();
+                HiddenDisplay.Session hs = HiddenDisplay.ensure(this, slot);
+                hs.busy = true;
+                hs.leaseUntil = System.currentTimeMillis()
+                        + Math.max(30, req.optLong("lease_s", 600)) * 1000L;
+                String pkg = req.optString("package", "");
+                String comp = req.optString("component", "");
+                String url = req.optString("url", "");
+                String name = req.optString("app", "");
+                if (pkg.isEmpty() && !name.isEmpty()) {
+                    String[] found = resolveAppByName(name);
+                    if (found != null) pkg = found[0];
+                }
+                hs.label = !name.isEmpty() ? name : pkg;
+                hs.pkg = pkg;
+                String route = "none";
+                String error = "";
+                // Route 1: elevated shell am start --display (shell uid
+                // can launch onto any display; most reliable).
+                if (!comp.isEmpty() || !pkg.isEmpty() || !url.isEmpty()) {
+                    String cmd;
+                    if (!url.isEmpty()) {
+                        cmd = "am start --display " + hs.displayId
+                                + " -a android.intent.action.VIEW -d "
+                                + shQuote(url);
+                    } else if (!comp.isEmpty()) {
+                        cmd = "am start --display " + hs.displayId
+                                + " -n " + shQuote(comp);
+                    } else {
+                        cmd = "monkey -p " + shQuote(pkg)
+                                + " -c android.intent.category.LAUNCHER 1"
+                                + " >/dev/null 2>&1; am start --display "
+                                + hs.displayId + " -a android.intent.action.MAIN"
+                                + " -c android.intent.category.LAUNCHER -p "
+                                + shQuote(pkg);
+                    }
+                    JSONObject r = shellElevated(cmd, 15000);
+                    String outTxt = r.optString("stdout", "")
+                            + r.optString("stderr", "");
+                    if (r.optBoolean("ok", false)
+                            && !outTxt.contains("Error")
+                            && !outTxt.contains("error")) {
+                        route = "shell-am-display";
+                    } else {
+                        error = outTxt.trim();
+                    }
+                }
+                // Route 2: app-process launch with launch display id.
+                if (route.equals("none") && !pkg.isEmpty()) {
+                    try {
+                        Intent intent = getPackageManager()
+                                .getLaunchIntentForPackage(pkg);
+                        if (intent == null)
+                            throw new Exception("no launcher intent for " + pkg);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        android.app.ActivityOptions opts =
+                                android.app.ActivityOptions.makeBasic();
+                        opts.setLaunchDisplayId(hs.displayId);
+                        startActivity(intent, opts.toBundle());
+                        route = "activity-options";
+                        error = "";
+                    } catch (Throwable t) {
+                        error = (error + " | " + t).trim();
+                    }
+                }
+                o.put("slot", slot); o.put("display_id", hs.displayId);
+                o.put("package", pkg); o.put("route", route);
+                o.put("ok", !route.equals("none"));
+                if (!error.isEmpty()) o.put("error_detail", error);
+                if (req.optBoolean("settle", true))
+                    o.put("settle", HiddenDisplay.settle(hs,
+                            req.optLong("quiet_ms", 250),
+                            req.optLong("timeout_ms", 4000)));
+                if (a11y != null) {
+                    String top = a11y.topPackageForDisplay(hs.displayId);
+                    o.put("top_package", top);
+                    if (top.isEmpty() && o.optBoolean("ok", false)) {
+                        o.put("ok", false);
+                        o.put("error_detail", (o.optString("error_detail")
+                                + " | launched but nothing on hidden display")
+                                .trim());
+                    }
+                }
+                return o;
+            }
+            case "nodes": {
+                HiddenDisplay.Session hs = HiddenDisplay.get(slot);
+                if (hs == null) throw new Exception("no hidden session slot " + slot);
+                if (a11y == null) throw new Exception("accessibility not enabled");
+                hs.lastUsedAt = System.currentTimeMillis();
+                JSONObject nodes = a11y.screenJson(hs.displayId);
+                o.put("slot", slot);
+                o.put("screen", nodes);
+                return o;
+            }
+            case "tap": case "swipe": {
+                HiddenDisplay.Session hs = HiddenDisplay.get(slot);
+                if (hs == null) throw new Exception("no hidden session slot " + slot);
+                float x = (float) req.optDouble("x", 0);
+                float y = (float) req.optDouble("y", 0);
+                float x2 = (float) req.optDouble("x2", x);
+                float y2 = (float) req.optDouble("y2", y);
+                long dur = req.optLong("duration_ms",
+                        action.equals("tap") ? 60 : 300);
+                // tap_text resolves through hidden text nodes first.
+                String text = req.optString("text", "");
+                if (!text.isEmpty() && a11y != null) {
+                    AccessibilityNodeInfo n =
+                            a11y.findByTextOnDisplay(hs.displayId, text);
+                    if (n == null) {
+                        o.put("ok", false);
+                        o.put("error", "text not found on hidden display: " + text);
+                        return o;
+                    }
+                    android.graphics.Rect r = new android.graphics.Rect();
+                    n.getBoundsInScreen(r);
+                    x = x2 = r.centerX(); y = y2 = r.centerY();
+                    o.put("tapped_text", text);
+                }
+                boolean done = a11y != null && a11y.gestureDisplay(
+                        hs.displayId, x, y, x2, y2, dur);
+                String route = done ? "gesture-display" : "none";
+                if (!done) {
+                    String cmd = action.equals("tap")
+                            ? "input -d " + hs.displayId + " tap "
+                                    + (int) x + " " + (int) y
+                            : "input -d " + hs.displayId + " swipe "
+                                    + (int) x + " " + (int) y + " "
+                                    + (int) x2 + " " + (int) y2 + " " + dur;
+                    JSONObject r = shellElevated(cmd, 10000);
+                    done = r.optBoolean("ok", false);
+                    route = done ? "shell-input-display" : "none";
+                    if (!done) o.put("error_detail",
+                            r.optString("stderr", r.optString("error", "")));
+                }
+                hs.lastUsedAt = System.currentTimeMillis();
+                o.put("ok", done); o.put("route", route);
+                o.put("x", x); o.put("y", y);
+                if (req.optBoolean("settle", false))
+                    o.put("settle", HiddenDisplay.settle(hs,
+                            req.optLong("quiet_ms", 200),
+                            req.optLong("timeout_ms", 3000)));
+                return o;
+            }
+            case "type": {
+                HiddenDisplay.Session hs = HiddenDisplay.get(slot);
+                if (hs == null) throw new Exception("no hidden session slot " + slot);
+                String text = req.optString("text", "");
+                String esc = text.replace("%", "%%").replace(" ", "%s")
+                        .replace("'", "");
+                JSONObject r = shellElevated("input -d " + hs.displayId
+                        + " text " + shQuote(esc), 15000);
+                o.put("ok", r.optBoolean("ok", false));
+                o.put("route", "shell-input-display");
+                if (!r.optBoolean("ok", false))
+                    o.put("error_detail", r.optString("stderr", ""));
+                return o;
+            }
+            case "key": {
+                HiddenDisplay.Session hs = HiddenDisplay.get(slot);
+                if (hs == null) throw new Exception("no hidden session slot " + slot);
+                String key = req.optString("key", "back");
+                int code = key.equals("home") ? 3 : key.equals("back") ? 4
+                        : key.equals("enter") ? 66 : key.equals("tab") ? 61
+                        : req.optInt("code", 4);
+                JSONObject r = shellElevated("input -d " + hs.displayId
+                        + " keyevent " + code, 10000);
+                o.put("ok", r.optBoolean("ok", false));
+                o.put("key", key); o.put("code", code);
+                return o;
+            }
+            case "settle": {
+                HiddenDisplay.Session hs = HiddenDisplay.get(slot);
+                if (hs == null) throw new Exception("no hidden session slot " + slot);
+                JSONObject st = HiddenDisplay.settle(hs,
+                        req.optLong("quiet_ms", 200),
+                        req.optLong("timeout_ms", 3000));
+                settleCount++; settleLastMs = st.optLong("waited_ms");
+                o.put("settle", st);
+                return o;
+            }
+            case "plan": {
+                // Batched hidden plan: steps run on-device in order,
+                // settle between steps when asked, stop generation
+                // honoured between every step.
+                JSONArray steps = req.optJSONArray("steps");
+                JSONArray results = new JSONArray();
+                long gen = stopGen.get();
+                boolean allOk = true;
+                if (steps != null) for (int i = 0; i < steps.length(); i++) {
+                    if (stopGen.get() != gen) { allOk = false;
+                        JSONObject sr = new JSONObject();
+                        sr.put("index", i); sr.put("ok", false);
+                        sr.put("error", "stopped"); results.put(sr); break; }
+                    JSONObject step = steps.optJSONObject(i);
+                    if (step == null) continue;
+                    if (!step.has("slot")) step.put("slot", slot);
+                    JSONObject r;
+                    try { r = hiddenControl(a11y, step); }
+                    catch (Throwable t) {
+                        r = new JSONObject();
+                        r.put("ok", false); r.put("error", String.valueOf(t));
+                    }
+                    r.put("index", i);
+                    results.put(r);
+                    if (!r.optBoolean("ok", false)) {
+                        allOk = false;
+                        if (!step.optBoolean("continue_on_error", false)) break;
+                    }
+                }
+                o.put("ok", allOk);
+                o.put("results", results);
+                return o;
+            }
+            default:
+                o.put("ok", false);
+                o.put("error", "unknown hidden action: " + action);
+                return o;
+        }
+    }
+
+    /** Main-display settle: quiet accessibility events + stable node
+     *  hash. Hidden slot delegates to the frame signal. */
+    private JSONObject settleControl(ReflexAccessibilityService a11y,
+                                     JSONObject req) throws Exception {
+        long quietMs = req.has("quiet_ms") ? req.optLong("quiet_ms", 200)
+                : adaptiveSettle() ? settleQuietMs : 200;
+        quietMs = Math.max(40, Math.min(1000, quietMs));
+        long timeoutMs = req.optLong("timeout_ms", 3000);
+        if (req.has("slot")) {
+            HiddenDisplay.Session hs = HiddenDisplay.get(req.optInt("slot", 0));
+            if (hs == null) throw new Exception("no hidden session");
+            JSONObject st = HiddenDisplay.settle(hs, quietMs, timeoutMs);
+            settleCount++; settleLastMs = st.optLong("waited_ms");
+            st.put("display", "hidden");
+            return st;
+        }
+        if (a11y == null) throw new Exception("accessibility not enabled");
+        long t0 = System.currentTimeMillis();
+        long deadline = t0 + Math.max(0, timeoutMs);
+        long lastHash = Long.MIN_VALUE;
+        long stableSince = t0;
+        boolean settled = false;
+        while (true) {
+            long now = System.currentTimeMillis();
+            long hash = screenHash(a11y.screenJson(), false);
+            if (hash != lastHash) { lastHash = hash; stableSince = now; }
+            long quietFor = Math.min(now - stableSince,
+                    now - ReflexAccessibilityService.lastEventAt);
+            if (quietFor >= quietMs) { settled = true; break; }
+            if (now >= deadline) break;
+            Thread.sleep(25);
+        }
+        JSONObject o = new JSONObject();
+        o.put("ok", true); o.put("settled", settled);
+        o.put("display", "main");
+        o.put("waited_ms", System.currentTimeMillis() - t0);
+        o.put("quiet_ms", quietMs);
+        o.put("adaptive_settle", adaptiveSettle());
+        settleCount++; settleLastMs = o.optLong("waited_ms");
+        if (adaptiveSettle()) {
+            // Fast settles shrink the quiet window; timeouts grow it.
+            if (settled && settleLastMs < quietMs * 2)
+                settleQuietMs = Math.max(80, settleQuietMs - 20);
+            else if (!settled)
+                settleQuietMs = Math.min(400, settleQuietMs + 40);
+            o.put("next_quiet_ms", settleQuietMs);
+        }
+        return o;
+    }
+
     private JSONObject runShell(JSONObject req) throws Exception {
         String command = req.optString("command", "");
         boolean elevated = req.optBoolean("elevated", false);
@@ -5204,6 +12829,23 @@ public class ServerService extends Service {
                 return o;
             }
         }
+        try {
+            java.util.regex.Matcher cm = java.util.regex.Pattern.compile(
+                "input\\s+(?:-d\\s+0\\s+)?(?:tap|swipe)\\s+(\\d+)\\s+(\\d+)(?:\\s+(\\d+)\\s+(\\d+))?")
+                .matcher(command);
+            if (cm.find() && !command.contains("--display")
+                    && !command.matches(".*input\\s+-d\\s+[1-9].*")) {
+                float cx = cm.group(3) != null ? Float.parseFloat(cm.group(3))
+                        : Float.parseFloat(cm.group(1));
+                float cy = cm.group(4) != null ? Float.parseFloat(cm.group(4))
+                        : Float.parseFloat(cm.group(2));
+                ReflexAccessibilityService a11y2 =
+                        ReflexAccessibilityService.instance;
+                boolean tapOnly = cm.group(3) == null;
+                CursorOverlay.show(this, cx, cy, tapOnly,
+                        tapOnly && a11y2 != null && a11y2.isClickableAt(cx, cy));
+            }
+        } catch (Throwable ignored) {}
         int maxRunning = Math.max(1, Math.min(16, prefInt("shell_max_running", 4)));
         if (shellRunning.incrementAndGet() > maxRunning) {
             shellRunning.decrementAndGet();

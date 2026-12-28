@@ -48,7 +48,9 @@ public class MainActivity extends Activity {
     private LinearLayout serverPage, settingsPage, aboutPage, browserPage;
     private Button navServer, navSettings, navAbout, navBrowser;
     private Switch studySwitch, browserSwitch, thirdSwitch, cameraSwitch;
+    private final Switch[] extraSwitch = new Switch[3];
     private TextView studyStatus, browserStatus, thirdStatus, cameraStatus;
+    private final TextView[] extraStatus = new TextView[3];
     private TextView browserAccounts, browserHistoryView;
     private boolean panelSwitchSync = false;
     private boolean tokenShown = false;
@@ -70,6 +72,8 @@ public class MainActivity extends Activity {
                 syncSwitch(thirdSwitch, ServerService.thirdPanelOn);
                 syncSwitch(browserSwitch, ServerService.browserPanelOn);
                 syncSwitch(cameraSwitch, ServerService.cameraPanelOn);
+                for (int i=0;i<3;i++) syncSwitch(extraSwitch[i],
+                        ServerService.extraPanelOn[i]);
             }
             fastTicker.postDelayed(this, 1000);
         }
@@ -336,7 +340,13 @@ public class MainActivity extends Activity {
         Switch s = new Switch(this);
         s.setText(label); s.setTextSize(14.5f); s.setTextColor(TEXT);
         tintSwitch(s);
-        s.setPadding(0, dp(10), 0, dp(10));
+        s.setBackground(bordered(CARD2, 14));
+        s.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.setMargins(0, dp(6), 0, dp(6));
+        s.setLayoutParams(tlp);
         s.setChecked(ServerService.prefBool(this, prefKey, dflt));
         s.setOnCheckedChangeListener((v, checked) -> {
             ServerService.setPrefBool(this, prefKey, checked);
@@ -344,12 +354,46 @@ public class MainActivity extends Activity {
         });
         return s;
     }
+    // Big pill toggle (Speedtest dark-mode shape):
+    // ON = green track, OFF = red track, white round thumb.
     private void tintSwitch(Switch s) {
-        int[][] states = {{android.R.attr.state_checked}, {}};
-        s.setThumbTintList(new android.content.res.ColorStateList(states,
-                new int[]{Color.WHITE, 0xFFB8C0CE}));
-        s.setTrackTintList(new android.content.res.ColorStateList(states,
-                new int[]{ACCENT, 0xFF343B49}));
+        android.graphics.drawable.StateListDrawable track =
+                new android.graphics.drawable.StateListDrawable();
+        track.addState(new int[]{android.R.attr.state_checked},
+                pillTrack(0xFF22C55E));   // enabled = green
+        track.addState(new int[]{},
+                pillTrack(0xFFEF4444));   // disabled = red
+        s.setTrackDrawable(track);
+        s.setThumbDrawable(pillThumb());
+        s.setSwitchMinWidth(dp(78));
+        s.setThumbTextPadding(dp(26));
+        s.setShowText(false);
+    }
+    private GradientDrawable pillTrack(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setCornerRadius(dp(23));
+        g.setColor(color);
+        g.setSize(dp(78), dp(46));
+        return g;
+    }
+    private GradientDrawable pillThumb() {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(Color.WHITE);
+        g.setStroke(dp(1), 0xFFB8C0CE);
+        g.setSize(dp(38), dp(38));
+        return g;
+    }
+    // Each row boxed line-by-line so its switch is obvious.
+    private void styleSwitchRow(LinearLayout row) {
+        row.setBackground(bordered(CARD2, 14));
+        row.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(6), 0, dp(6));
+        row.setLayoutParams(lp);
     }
     private EditText field(String hint, String prefKey, String dflt, boolean numeric) {
         EditText e = new EditText(this);
@@ -371,11 +415,31 @@ public class MainActivity extends Activity {
         return e;
     }
     private void restartServer() {
-        stopService(new Intent(this, ServerService.class));
+        // Stopping the FGS kills the MediaProjection grant; only
+        // hard-restart when no grant is alive to preserve.
+        if (!LiveStream.granted)
+            stopService(new Intent(this, ServerService.class));
         new android.os.Handler(getMainLooper()).postDelayed(() -> {
             startForegroundService(new Intent(this, ServerService.class));
             onResume();
         }, 700);
+    }
+
+    @Override protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        maybeAutoGrant(intent);
+    }
+
+    /** Auto-recover grant: system dialog directly, one tap. */
+    private void maybeAutoGrant(android.content.Intent intent) {
+        if (intent == null || !intent.getBooleanExtra("auto_grant", false)) return;
+        if (LiveStream.granted) return;
+        if (!ServerService.prefBool(this, "live_stream", true)) return;
+        new android.os.Handler(getMainLooper()).postDelayed(() -> {
+            if (!LiveStream.granted && !isFinishing())
+                startActivityForResult(LiveStream.captureIntent(this), 1083);
+        }, 400);
     }
 
     @Override protected void onCreate(Bundle b) {
@@ -383,6 +447,7 @@ public class MainActivity extends Activity {
         if (getActionBar() != null) getActionBar().hide();
         ServerService.deviceToken(this);
         startForegroundService(new Intent(this, ServerService.class));
+        maybeAutoGrant(getIntent());
         new android.os.Handler(getMainLooper()).postDelayed(this::onResume, 900);
 
         LinearLayout root = new LinearLayout(this);
@@ -502,7 +567,7 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(12), 0, dp(12));
+        styleSwitchRow(row);
         row.addView(new IconView(this, ACCENT, icon));
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -522,10 +587,8 @@ public class MainActivity extends Activity {
         Switch sw = new Switch(this);
         tintSwitch(sw);
         sw.setChecked(ServerService.prefBool(this, prefKey, dflt));
-        sw.setOnCheckedChangeListener((v, checked) -> {
-            ServerService.setPrefBool(this, prefKey, checked);
-            refreshFastStatus();
-        });
+        sw.setOnCheckedChangeListener((v, checked) -> onFastToggle(prefKey, checked));
+        row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
         fastSwitches.put(prefKey, sw);
         row.addView(sw);
         return row;
@@ -580,6 +643,15 @@ public class MainActivity extends Activity {
         return (s / 3600) + "h ago";
     }
 
+    private void onFastToggle(String key, boolean checked) {
+        ServerService.setPrefBool(this, key, checked);
+        if (key.equals("cursor_overlay") && !checked) CursorOverlay.hide();
+        if (key.equals("live_stream") && !checked) LiveStream.pause(); // keep grant, no re-grant on re-enable
+        if (key.startsWith("hidden_") || key.equals("screen_settle"))
+            ServerService.hiddenPrefChanged(this);
+        refreshFastStatus();
+    }
+
     private void setFast(String key, boolean on, boolean active, String msg) {
         TextView st = fastStatus.get(key);
         if (st == null) return;
@@ -589,10 +661,7 @@ public class MainActivity extends Activity {
         if (sw != null && sw.isChecked() != on) {
             sw.setOnCheckedChangeListener(null);
             sw.setChecked(on);
-            sw.setOnCheckedChangeListener((v, checked) -> {
-                ServerService.setPrefBool(this, key, checked);
-                refreshFastStatus();
-            });
+            sw.setOnCheckedChangeListener((v, checked) -> onFastToggle(key, checked));
         }
     }
 
@@ -613,55 +682,116 @@ public class MainActivity extends Activity {
         boolean lines = ServerService.prefBool(this, "fast_lines", true);
         int lActive = ServerService.linesActive.get();
         setFast("fast_lines", lines, lActive > 0, !lines
-                ? "○ Off — line commands disabled"
+                ? "○ Off — streamed plan disabled"
                 : lActive > 0
-                ? "● Running now — " + ServerService.linesExecuted.get()
-                        + " lines executed"
+                ? "● Streaming plan now — " + ServerService.linesExecuted.get()
+                        + " plan lines executed"
                 : "○ Idle, ready — " + ServerService.linesExecuted.get()
-                        + " lines executed, last " + ago(ServerService.linesLastAt));
+                        + " plan lines, loop rescues " + ServerService.selfRescueCount.get() + ", last " + ago(ServerService.linesLastAt));
         boolean instant = ServerService.prefBool(this, "fast_instant", true);
         setFast("fast_instant", instant,
                 System.currentTimeMillis() - ServerService.instantLastAt < 3000,
                 !instant ? "○ Off — instant commands disabled"
                 : "○ Ready — " + ServerService.instantCount.get()
                         + " run, last " + ago(ServerService.instantLastAt));
-        boolean check = ServerService.prefBool(this, "fast_check", true);
-        setFast("fast_check", check,
-                System.currentTimeMillis() - ServerService.checkLastAt < 3000,
-                !check ? "○ Off — fast check disabled"
-                : "○ Ready — " + ServerService.checkCount.get()
-                        + " checks, last " + ago(ServerService.checkLastAt));
-        boolean planner = ServerService.prefBool(this, "planner_mode", true);
-        int pActive = ServerService.plannerActive.get();
-        setFast("planner_mode", planner, pActive > 0, !planner
-                ? "○ Off — planner mode disabled"
-                : pActive > 0
-                ? "● Planning now — " + ServerService.plannerLines.get()
-                        + " lines executed, last: " + ServerService.plannerLastLine
-                : "○ Idle, ready — " + ServerService.plannerSessions.get()
-                        + " plans, " + ServerService.plannerLines.get()
-                        + " lines, last " + ago(ServerService.plannerLastAt));
-        boolean session = ServerService.prefBool(this, "continuous_session", true);
-        int sessActive = ServerService.sessionActive.get();
-        setFast("continuous_session", session, sessActive > 0, !session
-                ? "○ Off — continuous session disabled"
-                : sessActive > 0
-                ? "● Connected — " + ServerService.sessionFrames.get()
-                        + " frames, " + ServerService.sessionCommands.get()
-                        + " commands this app run"
-                : "○ Idle, ready — " + ServerService.sessionTotal.get()
-                        + " sessions, " + ServerService.sessionFrames.get()
-                        + " frames, " + ServerService.sessionCommands.get()
-                        + " commands, last " + ago(ServerService.sessionLastAt));
-        boolean fwait = ServerService.prefBool(this, "fast_wait", true);
-        int wActive = ServerService.fastWaitActive.get();
-        setFast("fast_wait", fwait, wActive > 0, !fwait
-                ? "○ Off — fast wait disabled"
-                : wActive > 0
-                ? "● Waiting for screen to be ready…"
-                : "○ Ready — " + ServerService.fastWaitCount.get()
-                        + " waits, last " + ServerService.fastWaitLastMs
-                        + " ms, " + ago(ServerService.fastWaitLastAt));
+        boolean ftn = ServerService.prefBool(this, "fast_text_nodes", true);
+        setFast("fast_text_nodes", ftn, ftn, !ftn
+                ? "○ Off — screenshot reading instead"
+                : "● On — " + ReflexAccessibilityService.nodeReadCount
+                        + " reads, last " + ReflexAccessibilityService.lastNodeReadMs
+                        + " ms");
+        boolean policy = ServerService.prefBool(this, "fast_policy", true);
+        long dispatch = ServerService.lastRouteMs;
+        setFast("fast_policy", policy, policy, (policy ? "On" : "Off")
+                + " · " + ServerService.fastBlocks.get() + " blocked"
+                + (dispatch < 0 ? "" : " · last local dispatch " + dispatch + " ms"));
+        boolean trouter = ServerService.prefBool(this, "tablet_router", true);
+        setFast("tablet_router", trouter, trouter, !trouter
+                ? "○ Off — Muse decides every command"
+                : "● On — tablet decides: "
+                        + ServerService.tabletSimpleCount.get() + " simple, "
+                        + ServerService.tabletMediumCount.get() + " medium, "
+                        + ServerService.tabletHardCount.get() + " hard"
+                        + (ServerService.tabletRouterLastDecision.isEmpty()
+                            ? "" : ", last " + ServerService.tabletRouterLastDecision
+                                + " (" + ServerService.tabletRouterLastReason
+                                + ", " + ServerService.tabletRouterLastDecisionMs
+                                + " ms) " + ago(ServerService.tabletRouterLastAt)));
+        boolean router = ServerService.prefBool(this, "instant_router", true);
+        setFast("instant_router", router, router, !router
+                ? "○ Off — simple commands wait for the planner"
+                : "● On — " + ServerService.routerCount.get()
+                        + " routed, last " + ago(ServerService.routerLastAt));
+        boolean targets = ServerService.prefBool(this, "numbered_targets", true);
+        setFast("numbered_targets", targets, targets, !targets
+                ? "○ Off — coordinates and long labels instead"
+                : "● On — " + ServerService.targetsCount.get()
+                        + " lists, last " + ago(ServerService.targetsLastAt));
+        boolean steps = ServerService.prefBool(this, "step_stream", true);
+        setFast("step_stream", steps, steps, !steps
+                ? "○ Off — steps wait for the whole plan"
+                : "● On — " + ServerService.stepStreamCount.get()
+                        + " streams, last " + ago(ServerService.stepStreamLastAt));
+        boolean early = ServerService.prefBool(this, "early_scan", true);
+        setFast("early_scan", early, early, !early
+                ? "○ Off — screen read starts after the command"
+                : "● On — " + ServerService.earlyScanCount.get()
+                        + " scans, last " + ago(ServerService.earlyScanLastAt));
+        boolean budget = ServerService.prefBool(this, "scan_budget", true);
+        setFast("scan_budget", budget, budget, !budget
+                ? "○ Off — full tree scan, no cap"
+                : "● On — cap " + ReflexAccessibilityService.scanCapNodes
+                        + " nodes, " + ReflexAccessibilityService.scanDeadlineMs
+                        + " ms deadline, pruned "
+                        + ReflexAccessibilityService.lastScanPruned);
+        boolean future = ServerService.prefBool(this, "future_tap", true);
+        setFast("future_tap", future, future, !future
+                ? "○ Off — controls must already be on screen"
+                : "● On — " + ServerService.futureTapCount.get()
+                        + " waited taps, last " + ago(ServerService.futureTapLastAt));
+        boolean sites = ServerService.prefBool(this, "site_search", true);
+        setFast("site_search", sites, sites, !sites
+                ? "○ Off — search typed into boxes instead"
+                : "● On — " + ServerService.siteSearchCount.get()
+                        + " direct searches, last " + ago(ServerService.siteSearchLastAt));
+        boolean small = ServerService.prefBool(this, "small_prompt", true);
+        setFast("small_prompt", small, small, small
+                ? "● On — compact target list, 700px screenshots"
+                : "○ Off — full lists and screenshots");
+        boolean warm = ServerService.prefBool(this, "a11y_prewarm", true);
+        setFast("a11y_prewarm", warm, warm, !warm
+                ? "○ Off — first read pays the cold cost"
+                : "● On — warmed in " + ReflexAccessibilityService.a11yWarmMs + " ms");
+        boolean adapt = ServerService.prefBool(this, "adaptive_settle", true);
+        setFast("adaptive_settle", adapt, adapt, !adapt
+                ? "○ Off — fixed 200 ms quiet window"
+                : "● On — quiet window now " + ServerService.settleQuietMs + " ms");
+        boolean hidden = ServerService.prefBool(this, "hidden_display", true);
+        setFast("hidden_display", hidden, HiddenDisplay.count() > 0, !hidden
+                ? "○ Off — background hidden work disabled"
+                : HiddenDisplay.statusText());
+        boolean prewarm = ServerService.prefBool(this, "hidden_prewarm_v2", false);
+        setFast("hidden_prewarm", prewarm,
+                prewarm && HiddenDisplay.get(0) != null, !prewarm
+                        ? "○ Off — hidden screen starts on demand"
+                        : HiddenDisplay.get(0) != null
+                        ? "● Warm and ready — slot 0 display "
+                                + HiddenDisplay.get(0).displayId
+                        : "○ Warming up…");
+        boolean settle = ServerService.prefBool(this, "screen_settle", true);
+        setFast("screen_settle", settle, settle, !settle
+                ? "○ Off — fixed waits instead of settle signal"
+                : "● On — " + ServerService.settleCount
+                        + " settles, last " + ServerService.settleLastMs + " ms");
+        boolean cursor = ServerService.prefBool(this, "cursor_overlay", true);
+        setFast("cursor_overlay", cursor, cursor, !cursor
+                ? "○ Off — clicks happen without a visible cursor"
+                : "● On — flame arrow, hand on buttons/links, "
+                        + CursorOverlay.showCount + " shown");
+        boolean cleanup = ServerService.prefBool(this, "hidden_cleanup", true);
+        setFast("hidden_cleanup", cleanup, cleanup, cleanup
+                ? "● On — expired hidden work releases itself"
+                : "○ Off — hidden sessions stay until closed");
         TextView earlySt = fastStatus.get("early_start");
         if (earlySt != null) {
             earlySt.setText("○ Not available — voice reaches Muse through "
@@ -669,6 +799,91 @@ public class MainActivity extends Activity {
                     + "Instant commands and line-by-line still start at once.");
             earlySt.setTextColor(MUTED);
         }
+        boolean ppaste = ServerService.prefBool(this, "panel_paste", true);
+        setFast("panel_paste", ppaste, ppaste, !ppaste
+                ? "○ Off — panel paste disabled"
+                : "● On — " + ServerService.panelPasteCount.get()
+                        + " pastes, last cell " + ServerService.panelPasteLastCell
+                        + " " + ago(ServerService.panelPasteLastAt));
+        boolean plan2 = ServerService.prefBool(this, "plan2", true);
+        setFast("plan2", plan2, plan2, !plan2
+                ? "○ Off — plan executor disabled"
+                : "● On — " + ServerService.plan2Count.get()
+                        + " plans, last " + ServerService.plan2LastResult
+                        + " " + ago(ServerService.plan2LastAt));
+        boolean gchunk = ServerService.prefBool(this, "guarded_chunk", true);
+        setFast("guarded_chunk", gchunk, gchunk, !gchunk
+                ? "○ Off — steps run without local precondition checks"
+                : "● On — " + ServerService.chunkCount.get()
+                        + " chunks, " + ServerService.chunkStepsCount.get()
+                        + " checked steps, " + ServerService.chunkAbortCount.get()
+                        + " clean aborts");
+        boolean ocrt = ServerService.prefBool(this, "ocr_targets", true);
+        setFast("ocr_targets", ocrt, ocrt, !ocrt
+                ? "○ Off — canvas text needs a screenshot decision"
+                : "● On — " + ServerService.ocrTargetsCount.get()
+                        + " OCR target lists served");
+        boolean lstop = ServerService.prefBool(this, "logo_stop", true);
+        setFast("logo_stop", lstop, ServerService.execActive() > 0, !lstop
+                ? "○ Off — logo tap will not stop tasks"
+                : ServerService.execActive() > 0
+                ? "● Task running — tap the logo to stop now ("
+                        + ServerService.logoStopCount.get() + " logo stops)"
+                : "○ On — tap logo during a task to stop, "
+                        + ServerService.logoStopCount.get() + " logo stops, last "
+                        + ago(ServerService.logoStopLastAt));
+        boolean lstream = ServerService.prefBool(this, "live_stream", true);
+        setFast("live_stream", lstream,
+                LiveStream.active() && !LiveStream.paused, !lstream
+                ? "○ Off — live streaming disabled"
+                : LiveStream.paused
+                ? "○ Paused (idle 60s, saving battery) — grant kept, "
+                        + "resumes instantly on use, "
+                        + LiveStream.pauseCount.get() + " pauses, "
+                        + LiveStream.resumeCount.get() + " resumes"
+                : LiveStream.active()
+                ? "● Streaming live — " + LiveStream.framesCaptured.get()
+                        + " frames, " + String.format("%.1f", LiveStream.fps())
+                        + " fps, last frame " + ago(LiveStream.lastFrameAt)
+                        + ", auto-pause after 60s idle ("
+                        + LiveStream.pauseCount.get() + " pauses, "
+                        + LiveStream.resumeCount.get() + " resumes)"
+                : "○ On, not granted yet — dialog pops up automatically on next task, tap Start now (or Grant below) ("
+                        + LiveStream.framesCaptured.get() + " frames)");
+        boolean rmem = ServerService.prefBool(this, "route_memory", true);
+        setFast("route_memory", rmem, rmem, !rmem
+                ? "○ Off — routes not saved or replayed"
+                : "● On — " + ServerService.routeSaveCount.get() + " saved, "
+                        + ServerService.routeReplayCount.get() + " replayed, "
+                        + ServerService.routeMissCount.get() + " misses");
+        boolean medr = ServerService.prefBool(this, "medium_router", true);
+        setFast("medium_router", medr, medr, !medr
+                ? "○ Off — medium steps go to Muse one by one"
+                : "● On — " + ServerService.tabletMediumCount.get()
+                        + " medium tasks, "
+                        + ServerService.tabletMediumActions.get()
+                        + " on-tablet actions"
+                        + (ServerService.tabletMediumLastRule.isEmpty() ? ""
+                            : ", last " + ServerService.tabletMediumLastRule));
+        boolean rescue = ServerService.prefBool(this, "loop_rescue", true);
+        setFast("loop_rescue", rescue, rescue, !rescue
+                ? "○ Off — taps not name-verified"
+                : "● On — " + ServerService.selfRescueCount.get()
+                        + " rescues, last " + ServerService.selfRescueLast);
+        boolean preopen = ServerService.prefBool(this, "preopen_ready", true);
+        setFast("preopen_ready", preopen, preopen, !preopen
+                ? "○ Off — targets opened only when needed"
+                : "● On — " + ServerService.preopenCount.get()
+                        + " pre-opened, last " + ServerService.preopenLast
+                        + " " + ago(ServerService.preopenLastAt));
+        boolean tstream = ServerService.prefBool(this, "task_stream", true);
+        setFast("task_stream", tstream, ServerService.taskStreamRunning,
+                !tstream ? "○ Off — no continuous task frames"
+                : ServerService.taskStreamRunning
+                ? "● Streaming now — " + ServerService.taskStreamFrames.get()
+                        + " frames, last " + ago(ServerService.streamLastFrameAt)
+                : "○ Idle, ready — " + ServerService.taskStreamFrames.get()
+                        + " frames, last " + ago(ServerService.streamLastFrameAt));
         boolean safety = ServerService.prefBool(this, "safety_gate", true);
         setFast("safety_gate", safety, safety, safety
                 ? "● On — risky actions need confirmation ("
@@ -696,7 +911,7 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(12), 0, dp(12));
+        styleSwitchRow(row);
         row.addView(new IconView(this, ACCENT, "panel"));
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -731,12 +946,15 @@ public class MainActivity extends Activity {
         if (which == 0) { studySwitch = sw; studyStatus = st; }
         else if (which == 1) { thirdSwitch = sw; thirdStatus = st; }
         else if (which == 3) { cameraSwitch = sw; cameraStatus = st; }
+        else if (which >= 4 && which <= 6) {
+            extraSwitch[which-4] = sw; extraStatus[which-4] = st; }
         else { browserSwitch = sw; browserStatus = st; }
         return row;
     }
     private void applyPanelToggle(ServerService svc, int which, boolean on) {
         if (which == 0) svc.setStudyPanelOn(on);
         else if (which == 1) svc.setThirdPanelOn(on);
+        else if (which >= 4 && which <= 6) svc.setExtraPanelOn(which-4, on);
         else if (which == 3) {
             if (on && checkSelfPermission(android.Manifest.permission.CAMERA)
                     != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -757,6 +975,16 @@ public class MainActivity extends Activity {
         syncSwitch(thirdSwitch, ServerService.thirdPanelOn);
         syncSwitch(browserSwitch, ServerService.browserPanelOn);
         syncSwitch(cameraSwitch, ServerService.cameraPanelOn);
+        for (int i=0;i<3;i++) {
+            syncSwitch(extraSwitch[i], ServerService.extraPanelOn[i]);
+            if (extraStatus[i] != null) {
+                extraStatus[i].setText(ServerService.extraPanelOn[i]
+                        ? "\u25cf On \u2014 Panel " + (i+4) + " showing"
+                        : "\u25cb Off \u2014 battery saved");
+                extraStatus[i].setTextColor(ServerService.extraPanelOn[i]
+                        ? GREEN : MUTED);
+            }
+        }
         if (cameraStatus != null) {
             boolean camPerm = checkSelfPermission(android.Manifest.permission.CAMERA)
                     == android.content.pm.PackageManager.PERMISSION_GRANTED;
@@ -820,7 +1048,7 @@ public class MainActivity extends Activity {
     private void buildBrowserPage() {
         LinearLayout panels = card();
         panels.addView(sectionHeader(ACCENT, "panel", "Panels",
-                "Three panels together — turn each on or off"));
+                "Panels together — extra panels stay off to save battery"));
         panels.addView(panelRow("Study Panel",
                 "Left panel — question, PDF, image, video", 0));
         panels.addView(divider());
@@ -830,9 +1058,57 @@ public class MainActivity extends Activity {
         panels.addView(panelRow("Browser Panel",
                 "Right panel — YouTube, Facebook and other sites with sound", 2));
         panels.addView(divider());
+        panels.addView(panelRow("Panel 4",
+                "Extra panel \u2014 website/text, only on when needed", 4));
+        panels.addView(divider());
+        panels.addView(panelRow("Panel 5",
+                "Extra panel \u2014 website/text, only on when needed", 5));
+        panels.addView(divider());
+        panels.addView(panelRow("Panel 6",
+                "Extra panel \u2014 website/text, only on when needed", 6));
+        panels.addView(divider());
         panels.addView(panelRow("Front Camera Panel",
                 "Live front camera — show by hand, pinch to zoom, drag to pan", 3));
         browserPage.addView(panels);
+
+
+        LinearLayout adCard = card();
+        adCard.addView(sectionHeader(ACCENT, "shield", "Ad Blocking",
+                "Brave-style: blocks YouTube video ads and website ads in all panels"));
+        LinearLayout adRow = new LinearLayout(this);
+        adRow.setOrientation(LinearLayout.HORIZONTAL);
+        adRow.setGravity(Gravity.CENTER_VERTICAL);
+        styleSwitchRow(adRow);
+        LinearLayout adCol = new LinearLayout(this);
+        adCol.setOrientation(LinearLayout.VERTICAL);
+        adCol.setPadding(0, 0, dp(8), 0);
+        adCol.addView(text("Ad Blocking", 15.5f, TEXT));
+        TextView adDesc = text("ON = ads blocked in panels and YouTube. OFF = ads shown.",
+                12.5f, MUTED);
+        adDesc.setPadding(0, dp(1), 0, 0);
+        adCol.addView(adDesc);
+        final TextView adStatus = text("", 13, MUTED);
+        adStatus.setPadding(0, dp(3), 0, 0);
+        adStatus.setTypeface(android.graphics.Typeface.create(
+                "sans-serif-medium", android.graphics.Typeface.NORMAL));
+        adCol.addView(adStatus);
+        adRow.addView(adCol, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Switch adSw = new Switch(this);
+        tintSwitch(adSw);
+        boolean adOn = ServerService.prefBool(this, "ad_blocking", true);
+        adSw.setChecked(adOn);
+        adStatus.setText(adOn ? "\u25cf ON \u2014 blocking ads" : "\u25cb OFF \u2014 ads shown");
+        adSw.setOnCheckedChangeListener((v, checked) -> {
+            ServerService.setPrefBool(this, "ad_blocking", checked);
+            ServerService svc = ServerService.instance;
+            if (svc != null) svc.setAdBlocking(checked);
+            adStatus.setText(checked ? "\u25cf ON \u2014 blocking ads"
+                    : "\u25cb OFF \u2014 ads shown");
+        });
+        adRow.addView(adSw);
+        adCard.addView(adRow);
+        browserPage.addView(adCard);
 
         LinearLayout acc = card();
         acc.addView(sectionHeader(TEAL, "key", "Logged-in Accounts",
@@ -880,45 +1156,78 @@ public class MainActivity extends Activity {
         // live running/idle status and a working on/off toggle.
         LinearLayout fast = card();
         fast.addView(sectionHeader(ACCENT, "bolt", "Fast Mode / Streaming",
-                "Speed features — live status, tap to turn on or off"));
-        fast.addView(featureRow("eye", "Screen Streaming",
-                "Sends only changed screen frames", "fast_streaming", true));
+                "Live status, tap to turn on or off"));
+        fast.addView(featureRow("list", "1. Streamed Plan",
+                "Plan lines run on the tablet as each line arrives — no per-step wait",
+                "fast_lines", true));
         fast.addView(divider());
-        fast.addView(featureRow("session", "Continuous Session",
-                "One connection: frames and commands together",
-                "continuous_session", true));
+        fast.addView(featureRow("clock", "2. Future Tap by Name",
+                "click 0 \"Send\" — tablet polls and taps the moment it appears",
+                "future_tap", true));
         fast.addView(divider());
-        fast.addView(featureRow("planner", "Planner Mode",
-                "Whole plan in, each line runs as it arrives",
-                "planner_mode", true));
+        fast.addView(featureRow("list", "3. Numbered Targets",
+                "Screen as numbered names, text nodes first — almost no screenshots",
+                "numbered_targets", true));
         fast.addView(divider());
-        fast.addView(featureRow("list", "Line-by-line Commands",
-                "Each command runs as soon as it arrives", "fast_lines", true));
+        fast.addView(featureRow("bolt", "4. Tablet Router",
+                "Simple commands run here at once; only hard work goes to Muse",
+                "tablet_router", true));
         fast.addView(divider());
-        fast.addView(featureRow("bolt", "Instant Commands",
-                "Scroll, back, home, volume, open app", "fast_instant", true));
+        fast.addView(featureRow("bolt", "Fast Policy",
+                "Require explicit visual screenshots and reject long waits in legacy plans. Turn off for older clients.",
+                "fast_policy", true));
         fast.addView(divider());
-        fast.addView(featureRow("check", "Fast Check",
-                "Quick yes/no screen check, no screenshot", "fast_check", true));
+        fast.addView(featureRow("eye", "5. Early Scan",
+                "Screen scanned as the command starts, reused while fresh",
+                "early_scan", true));
         fast.addView(divider());
-        fast.addView(featureRow("clock", "Fast Wait",
-                "Waits on-device until the screen is ready, no fixed sleep",
-                "fast_wait", true));
+        fast.addView(featureRow("bolt", "6. Warm Start",
+                "Accessibility tree warmed at connect — first command starts fast",
+                "a11y_prewarm", true));
         fast.addView(divider());
-        fast.addView(unavailableRow("micoff", "Early Start (partial speech)",
-                "Start acting before you finish speaking", "early_start"));
+        fast.addView(featureRow("shield", "7. In-loop Rescue",
+                "Tap name verified first — mismatch stops the line and switches route",
+                "loop_rescue", true));
         fast.addView(divider());
-        fast.addView(featureRow("shield", "Safety Gate",
-                "Confirmation before delete / pay / risky actions",
-                "safety_gate", true));
+        fast.addView(featureRow("bolt", "8. Plan2 Executor",
+                "Whole plan runs on-tablet in one go — fallbacks, self-stop on mismatch",
+                "plan2", true));
         fast.addView(divider());
-        fast.addView(featureRow("octagon", "Pause on Touch",
-                "Stop commands when you touch the screen",
-                "pause_on_touch", true));
+        fast.addView(featureRow("shield", "9. Guarded Chunk",
+                "3-8 actions in one go — tablet checks each step's screen before acting, stops clean on mismatch",
+                "guarded_chunk", true));
         fast.addView(divider());
-        fast.addView(featureRow("play", "Dry Run",
-                "Report commands without executing them",
-                "dry_run_default", false));
+        fast.addView(featureRow("eye", "10. OCR Pseudo-Targets",
+                "Canvas text read on-tablet and merged into numbered targets — tap by name, no screenshot",
+                "ocr_targets", true));
+        fast.addView(divider());
+        fast.addView(featureRow("shield", "11. Logo Stop Button",
+                "Tap the overlay logo while a task runs — everything stops immediately",
+                "logo_stop", true));
+        fast.addView(divider());
+        fast.addView(featureRow("eye", "12. Live Screen Streaming",
+                "Continuous screen frames for Muse at max 18 FPS (battery + speed balance) — auto-pauses after 60s idle, resumes instantly; tap Grant below once",
+                "live_stream", true));
+        Button grantBtn = button("Grant screen capture", CARD2);
+        grantBtn.setOnClickListener(v -> startActivityForResult(
+                LiveStream.captureIntent(this), 1083));
+        fast.addView(grantBtn);
+        fast.addView(divider());
+        fast.addView(featureRow("list", "13. Route Memory Replay",
+                "Successful tasks saved with screen checks — replayed verified, no re-deciding",
+                "route_memory", true));
+        fast.addView(divider());
+        fast.addView(featureRow("bolt", "14. Medium Router",
+                "Multi-step work on-tablet: search+tap first, open URL, panel+URL, volume %, alarm — no cloud decision per step",
+                "medium_router", true));
+        fast.addView(divider());
+        fast.addView(featureRow("bolt", "15. Stroke Engine",
+                "Continuous curved handwriting strokes played on-tablet in one batch — Muse sends a whole line, tablet writes it",
+                "stroke_engine", true));
+        fast.addView(divider());
+        fast.addView(featureRow("eye", "Cursor ON/OFF",
+                "Flame arrow; hand on clickable — hides after 1 min idle",
+                "cursor_overlay", true));
         Button stopBtn = button("Stop all commands now", CARD2);
         stopBtn.setOnClickListener(v -> {
             ServerService.stopAll();
@@ -995,6 +1304,123 @@ public class MainActivity extends Activity {
     }
 
     private void buildSettingsPage() {
+        // Brain — selectable Muse / Codex (10.97). Muse is the only
+        // active brain for now; Codex stays "Not connected" until its
+        // own MCP client calls health + screen_text on this device.
+        // Selecting Codex never switches control silently.
+        LinearLayout brain = card();
+        brain.addView(sectionHeader(ACCENT, "server", "Brain",
+                "Which AI controls this tablet through Reflex"));
+        String selBrain = ServerService.brainSelected(this);
+        boolean codexConn = ServerService.codexConnectedNow(this);
+        boolean codexVer = ServerService.codexVerified(this);
+        boolean agConn = ServerService.brainConnectedNow(this, "antigravity");
+        boolean agVer = ServerService.brainVerified(this, "antigravity");
+        String actBrain = ServerService.brainActive(this);
+        brain.addView(text("\nSelected brain: "
+                + ("codex".equals(selBrain) ? "Codex"
+                    : "antigravity".equals(selBrain) ? "Antigravity" : "Muse")
+                + "\nActive brain: "
+                + ("codex".equals(actBrain) ? "Codex"
+                    : "antigravity".equals(actBrain) ? "Antigravity" : "Muse")
+                + ((!"muse".equals(selBrain)
+                        && !ServerService.brainConnectedNow(this, selBrain))
+                    ? " (selected brain not connected \u2014 "
+                      + "nothing was switched)" : ""),
+                14.5f, TEXT));
+        Switch museSw = new Switch(this);
+        museSw.setText("Muse \u2014 Connected (Muse AI + Reflex, working now)");
+        museSw.setTextSize(14.5f); museSw.setTextColor(TEXT);
+        tintSwitch(museSw); museSw.setPadding(0, dp(10), 0, dp(10));
+        museSw.setChecked("muse".equals(selBrain));
+        museSw.setOnCheckedChangeListener((v, checked) -> {
+            if (checked) {
+                ServerService.setPrefStr(this, "brain_mode", "muse");
+                recreate();
+            }
+        });
+        brain.addView(museSw);
+        Switch codexSw = new Switch(this);
+        codexSw.setText("Codex \u2014 " + (codexConn
+                ? "Connected (verified: MCP health + screen_text)"
+                : codexVer
+                    ? "Not connected now (verified earlier; run the "
+                      + "read-only test again to reconnect)"
+                    : "Not connected"));
+        codexSw.setTextSize(14.5f); codexSw.setTextColor(TEXT);
+        tintSwitch(codexSw); codexSw.setPadding(0, dp(10), 0, dp(10));
+        codexSw.setChecked("codex".equals(selBrain));
+        codexSw.setOnCheckedChangeListener((v, checked) -> {
+            if (!checked) return;
+            if (ServerService.codexConnectedNow(this)) {
+                ServerService.setPrefStr(this, "brain_mode", "codex");
+                recreate();
+                return;
+            }
+            // Never switch silently: explain, let the user choose.
+            codexSw.setChecked(false);
+            new android.app.AlertDialog.Builder(this)
+                .setTitle("Codex is not connected")
+                .setMessage("No Codex MCP client has passed the read-only "
+                    + "test (health + screen_text) on this tablet yet, so "
+                    + "Codex cannot control it.\n\nYou can save Codex as "
+                    + "your selected brain for later \u2014 Muse will stay "
+                    + "the active brain until Codex is really connected, "
+                    + "then Codex becomes active.")
+                .setPositiveButton("Select Codex anyway", (d, w) -> {
+                    ServerService.setPrefStr(this, "brain_mode", "codex");
+                    recreate();
+                })
+                .setNegativeButton("Keep Muse", null)
+                .show();
+        });
+        brain.addView(codexSw);
+        Switch agSw = new Switch(this);
+        agSw.setText("Antigravity \u2014 " + (agConn
+                ? "Connected (verified: MCP health + screen_text)"
+                : agVer
+                    ? "Not connected now (verified earlier; run the "
+                      + "read-only test again to reconnect)"
+                    : "Not connected"));
+        agSw.setTextSize(14.5f); agSw.setTextColor(TEXT);
+        tintSwitch(agSw); agSw.setPadding(0, dp(10), 0, dp(10));
+        agSw.setChecked("antigravity".equals(selBrain));
+        agSw.setOnCheckedChangeListener((v, checked) -> {
+            if (!checked) return;
+            if (ServerService.brainConnectedNow(this, "antigravity")) {
+                ServerService.setPrefStr(this, "brain_mode", "antigravity");
+                recreate();
+                return;
+            }
+            agSw.setChecked(false);
+            new android.app.AlertDialog.Builder(this)
+                .setTitle("Antigravity is not connected")
+                .setMessage("No Antigravity MCP client has passed the "
+                    + "read-only test (health + screen_text) on this "
+                    + "tablet yet, so Antigravity cannot control it."
+                    + "\n\nYou can save Antigravity as your selected "
+                    + "brain for later \u2014 Muse will stay the active "
+                    + "brain until Antigravity is really connected, "
+                    + "then Antigravity becomes active.")
+                .setPositiveButton("Select Antigravity anyway", (d, w) -> {
+                    ServerService.setPrefStr(this, "brain_mode",
+                            "antigravity");
+                    recreate();
+                })
+                .setNegativeButton("Keep Muse", null)
+                .show();
+        });
+        brain.addView(agSw);
+        brain.addView(text("All brains use the same Reflex interface: "
+                + "same port " + ServerService.PORT + ", same token auth, "
+                + "same permissions, Stop button and handwriting/drawing "
+                + "batches. Codex and Antigravity connect as MCP clients to /mcp "
+                + "(Streamable HTTP, POST only, bearer token). It is only "
+                + "shown Connected after that Codex client itself calls "
+                + "the health and screen_text tools successfully.",
+                14.5f, MUTED));
+        settingsPage.addView(brain);
+
         // General — blue
         LinearLayout gen = card();
         gen.addView(sectionHeader(BLUE, "gear", "General",
@@ -1027,6 +1453,99 @@ public class MainActivity extends Activity {
         gen.addView(toggleSwitch("Hide from recents (stored; applies on relaunch)",
                 "hide_recents", false));
         gen.addView(toggleSwitch("Show tool-call indicator", "tool_indicator", true));
+        gen.addView(toggleSwitch(
+                "Silent-mode subtitle bubble (response pops beside logo)",
+                "subtitle_bubble", true));
+        gen.addView(text("Voice reply mode:", 14.5f, MUTED));
+        String voiceMode = getSharedPreferences("reflex", MODE_PRIVATE)
+                .getString("voice_mode", "subtitle");
+        for (String[] opt : new String[][]{
+                {"subtitle", "Subtitle mode only — no listening, tap subtitle to reply"},
+                {"silent", "Silent / Iron Man mode — no spoken reply"},
+                {"full", "Full mode — talk and explain"}}) {
+            Switch ms = new Switch(this);
+            ms.setText(opt[1]); ms.setTextSize(14.5f); ms.setTextColor(TEXT);
+            tintSwitch(ms);
+            ms.setPadding(0, dp(8), 0, dp(8));
+            ms.setChecked(opt[0].equals(voiceMode));
+            ms.setOnCheckedChangeListener((v, checked) -> {
+                if (checked) {
+                    ServerService.setPrefStr(this, "voice_mode", opt[0]);
+                    if (opt[0].equals("subtitle"))
+                        ServerService.setPrefBool(this, "subtitle_bubble", true);
+                    recreate();
+                }
+            });
+            gen.addView(ms);
+        }
+        gen.addView(text("POST /subtitle {\"text\":\"...\"} shows the response "
+                + "in the logo section at the top (same size) instead of "
+                + "speaking it. POST /mode {\"mode\":\"subtitle\"} selects "
+                + "the mode.", 14.5f, MUTED));
+        // Reflex Listen on/off: mic speech (Bengali + English) -> text
+        // queue for Muse; reply comes back as subtitle. No call voice.
+        Switch listenSw = new Switch(this);
+        listenSw.setText("Listen — mic always on, no ring (Bengali + English)");
+        listenSw.setTextSize(14.5f); listenSw.setTextColor(TEXT);
+        tintSwitch(listenSw);
+        listenSw.setPadding(0, dp(10), 0, dp(10));
+        listenSw.setChecked(ServerService.prefBool(this, "listen_enabled", false));
+        listenSw.setOnCheckedChangeListener((v, checked) -> {
+            ServerService.setPrefBool(this, "listen_enabled", checked);
+            if (checked) {
+                ServerService.setPrefStr(this, "voice_mode", "subtitle");
+                ServerService.setPrefBool(this, "subtitle_bubble", true);
+                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{
+                            android.Manifest.permission.RECORD_AUDIO}, 42);
+                } else if (ServerService.instance != null) {
+                    ServerService.instance.startListen();
+                }
+            } else if (ServerService.instance != null) {
+                try {
+                    org.json.JSONObject off = new org.json.JSONObject();
+                    off.put("enabled", false);
+                    ServerService.instance.listenControl(off);
+                } catch (Throwable ignored) {}
+            }
+            onResume();
+        });
+        gen.addView(listenSw);
+        gen.addView(text("Listen language:", 14.5f, MUTED));
+        String listenLang = getSharedPreferences("reflex", MODE_PRIVATE)
+                .getString("listen_lang", "bn-IN+en-IN");
+        for (String[] opt : new String[][]{
+                {"bn-IN+en-IN", "Bengali + English (both)"},
+                {"bn-IN", "Bengali only"},
+                {"en-IN", "English only"}}) {
+            Switch ls = new Switch(this);
+            ls.setText(opt[1]); ls.setTextSize(14.5f); ls.setTextColor(TEXT);
+            tintSwitch(ls);
+            ls.setPadding(0, dp(8), 0, dp(8));
+            ls.setChecked(opt[0].equals(listenLang));
+            ls.setOnCheckedChangeListener((v, checked) -> {
+                if (checked) {
+                    ServerService.setPrefStr(this, "listen_lang", opt[0]);
+                    if (ServerService.instance != null
+                            && ServerService.prefBool(this, "listen_enabled", false))
+                        ServerService.instance.startListen();
+                    recreate();
+                }
+            });
+            gen.addView(ls);
+        }
+        gen.addView(text("When Listen is ON, the mic stays always on "
+                + "with no ring/ting sound, and songs are not "
+                + "interrupted: Reflex listens locally for your voice "
+                + "and only then starts recognition, so a playing song "
+                + "is not paused in silence. Reflex hears Bengali and "
+                + "English and sends the text to Muse. The subtitle "
+                + "shows Muse's reply only — what you say is never "
+                + "shown there. Android shows a green mic dot while "
+                + "listening. POST /listen {\"enabled\":true} / "
+                + "GET /voice/next.",
+                14.5f, MUTED));
         EditText banner = field("Indicator banner seconds (default 3)",
                 "banner_wait_s_str", "3", true);
         banner.setOnFocusChangeListener((v, has) -> {
@@ -1183,11 +1702,24 @@ public class MainActivity extends Activity {
         // Permissions — orange
         LinearLayout perm = card();
         perm.addView(sectionHeader(ORANGE, "lock", "Permissions",
-                "Accessibility, notifications, storage, Shizuku"));
+                "Accessibility, display overlay, notifications, storage, Shizuku"));
         Button a11yBtn = button("Open accessibility settings", ORANGE);
         a11yBtn.setOnClickListener(v ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         perm.addView(a11yBtn);
+        // the user 2026-12-26: display overlay permission beside accessibility.
+        Button overlayPermBtn = button(
+                "Display overlay permission (display over apps)", BLUE);
+        overlayPermBtn.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:" + getPackageName())));
+            } catch (Throwable ignored) {}
+        });
+        perm.addView(overlayPermBtn);
+        perm.addView(text("Overlay indicator: "
+                + (Settings.canDrawOverlays(this) ? "● allowed" : "○ not allowed"),
+                14.5f, MUTED));
         Button shizukuBtn = button("Request Shizuku permission (elevated shell)", GREEN);
         shizukuBtn.setOnClickListener(v -> {
             try {
@@ -1271,6 +1803,23 @@ public class MainActivity extends Activity {
         super.onPause();
         fastTicker.removeCallbacks(fastTick);
         fastTickerRunning = false;
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode,
+                                              android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 1083) {
+            if (resultCode == RESULT_OK && data != null) {
+                // MediaProjection needs the service in foreground with
+                // mediaProjection type before createVirtualDisplay.
+                try { startForegroundService(new Intent(this, ServerService.class)); }
+                catch (Throwable ignored) {}
+                if (ServerService.instance != null)
+                    ServerService.instance.enableProjectionType();
+                LiveStream.start(this, resultCode, data);
+            }
+            refreshFastStatus();
+        }
     }
 
     @Override protected void onResume() {

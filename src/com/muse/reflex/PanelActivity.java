@@ -26,7 +26,7 @@ public class PanelActivity extends Activity {
                         "var b=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button');if(b)b.click();})()", null);
                 }
             } catch (Throwable ignored) {}
-            handler.postDelayed(this, 3000);
+            handler.postDelayed(this, 6000);
         }
     };
 
